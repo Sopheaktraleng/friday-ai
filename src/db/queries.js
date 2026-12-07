@@ -368,18 +368,54 @@ export async function addExpenseRecord(db, userId, amount, category, type = "exp
     return res?.meta?.last_row_id ?? res?.meta?.changes ?? null;
 }
 
+/**
+ * Runs write statements atomically with db.batch() (D1 wraps a batch in one transaction).
+ * Falls back to sequential runs where the binding or a test mock has no batch.
+ */
+async function runWrites(db, statements) {
+    if (typeof db.batch === "function") {
+        return db.batch(statements);
+    }
+    const results = [];
+    for (const stmt of statements) {
+        results.push(await stmt.run());
+    }
+    return results;
+}
+
+/**
+ * Statements that keep the debts table consistent when ledger rows are about to be deleted.
+ * `idMatch` is an SQL fragment matched against the expense id column, e.g. "= ?" or
+ * "IN (SELECT id FROM expenses WHERE ...)", with its bind values in `idParams`.
+ *  - deleting an open loan's outflow cancels the loan (same as tapping ❌ Cancel)
+ *  - deleting a settled loan's outflow keeps the loan as history, without the link
+ *  - deleting a repayment re-opens the loan, so /debts and the balance agree again
+ */
+function debtUnlinkStatements(db, userId, idMatch, idParams) {
+    const uid = String(userId);
+    return [
+        db.prepare(`DELETE FROM debts WHERE user_id = ? AND status = 'unpaid' AND expense_id ${idMatch}`)
+            .bind(uid, ...idParams),
+        db.prepare(`UPDATE debts SET expense_id = NULL WHERE user_id = ? AND expense_id ${idMatch}`)
+            .bind(uid, ...idParams),
+        db.prepare(`UPDATE debts SET status = 'unpaid', settled_at = NULL, repayment_id = NULL WHERE user_id = ? AND repayment_id ${idMatch}`)
+            .bind(uid, ...idParams)
+    ];
+}
+
 export async function clearToday(db, userId) {
-    await db
-        .prepare("DELETE FROM expenses WHERE user_id = ? AND date = ?")
-        .bind(userId, today())
-        .run();
+    const todayStr = today();
+    await runWrites(db, [
+        ...debtUnlinkStatements(db, userId, "IN (SELECT id FROM expenses WHERE user_id = ? AND date = ?)", [userId, todayStr]),
+        db.prepare("DELETE FROM expenses WHERE user_id = ? AND date = ?").bind(userId, todayStr)
+    ]);
 }
 
 export async function clearAllExpenses(db, userId) {
-    await db
-        .prepare("DELETE FROM expenses WHERE user_id = ?")
-        .bind(userId)
-        .run();
+    await runWrites(db, [
+        ...debtUnlinkStatements(db, userId, "IN (SELECT id FROM expenses WHERE user_id = ?)", [userId]),
+        db.prepare("DELETE FROM expenses WHERE user_id = ?").bind(userId)
+    ]);
 }
 
 export async function deleteLastTransaction(db, userId, filterType = null) {
@@ -426,7 +462,10 @@ export async function deleteLastTransaction(db, userId, filterType = null) {
             return null;
         }
 
-        await db.prepare("DELETE FROM expenses WHERE user_id = ? AND id = ?").bind(userId, lastRow.id).run();
+        await runWrites(db, [
+            ...debtUnlinkStatements(db, userId, "= ?", [lastRow.id]),
+            db.prepare("DELETE FROM expenses WHERE user_id = ? AND id = ?").bind(userId, lastRow.id)
+        ]);
         return lastRow;
     } catch (e) {
         console.error("deleteLastTransaction error:", e);
@@ -438,7 +477,10 @@ export async function deleteExpenseById(db, userId, expenseId) {
     try {
         const row = await db.prepare("SELECT id, amount, category, type, currency, date FROM expenses WHERE user_id = ? AND id = ?").bind(userId, expenseId).first();
         if (!row) return null;
-        await db.prepare("DELETE FROM expenses WHERE user_id = ? AND id = ?").bind(userId, expenseId).run();
+        await runWrites(db, [
+            ...debtUnlinkStatements(db, userId, "= ?", [row.id]),
+            db.prepare("DELETE FROM expenses WHERE user_id = ? AND id = ?").bind(userId, row.id)
+        ]);
         return row;
     } catch (e) {
         console.error("deleteExpenseById error:", e);
@@ -556,7 +598,8 @@ export async function cleanupExpiredDatabaseRecords(db) {
             db.prepare("DELETE FROM pending_statements WHERE created_at < datetime('now', '-3 days')"),
             db.prepare("DELETE FROM chat_history WHERE created_at < datetime('now', '-30 days')"),
             db.prepare("DELETE FROM daily_broadcast_logs WHERE date < date('now', '-14 days')"),
-            db.prepare("DELETE FROM reminders WHERE is_active = 0 AND created_at < datetime('now', '-30 days')")
+            db.prepare("DELETE FROM reminders WHERE is_active = 0 AND created_at < datetime('now', '-30 days')"),
+            db.prepare("DELETE FROM system_config WHERE key LIKE 'ai_quota:%' AND updated_at < datetime('now', '-2 days')")
         ];
 
         if (typeof db.batch === "function") {
@@ -1226,22 +1269,19 @@ export async function deleteDebt(db, userId, debtId) {
         const existing = await getDebtById(db, userId, id);
         if (!existing) return false;
 
-        const res = await db.prepare(
-            "DELETE FROM debts WHERE id = ? AND user_id = ?"
-        ).bind(id, String(userId)).run();
-
-        const changes = res?.meta?.changes ?? 0;
-        if (changes > 0) {
-            // Reverses linked cashflow entries only after debt row is successfully removed
-            if (existing.expense_id) {
-                await deleteExpenseById(db, userId, existing.expense_id);
+        // Remove the loan and its linked ledger entries in one atomic batch
+        const statements = [
+            db.prepare("DELETE FROM debts WHERE id = ? AND user_id = ?").bind(id, String(userId))
+        ];
+        for (const linkedId of [existing.expense_id, existing.repayment_id]) {
+            if (linkedId) {
+                statements.push(
+                    db.prepare("DELETE FROM expenses WHERE user_id = ? AND id = ?").bind(String(userId), linkedId)
+                );
             }
-            if (existing.repayment_id) {
-                await deleteExpenseById(db, userId, existing.repayment_id);
-            }
-            return true;
         }
-        return false;
+        const results = await runWrites(db, statements);
+        return (results?.[0]?.meta?.changes ?? 0) > 0;
     } catch (e) {
         console.error("deleteDebt error:", e);
         return false;

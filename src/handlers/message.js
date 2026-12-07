@@ -70,6 +70,7 @@ import {
 } from "../modules/reminders/commands.js";
 import { handleVoiceMessage } from "../modules/voice/handler.js";
 import { handleAiCopilotQuery, sendFridayTacticalBriefing } from "../modules/copilot/handler.js";
+import { enforceAiQuota } from "../services/ai_quota.js";
 
 export async function handleUndoLastTransaction(env, chatId, userId, filter = null, message = null) {
     const isBoss = isOwner(userId, env);
@@ -124,6 +125,7 @@ export async function handleUndoLastTransaction(env, chatId, userId, filter = nu
 export async function handleRealTimeSearchCommand(env, chatId, userId, query, message) {
     const cleanQuery = (query || "").trim();
     if (!cleanQuery) return;
+    if (!(await enforceAiQuota(env, chatId, userId))) return;
 
     const userVoicePref = await getUserVoiceMode(env.DB, userId);
     const wantsVoice = message?.isFromVoice || userVoicePref === "on" || /\b(speak to me|talk to me|in voice|by voice|voice note|say it)\b/i.test(cleanQuery);

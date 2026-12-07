@@ -12,6 +12,7 @@ import { sendDailyScheduledBriefings } from "./modules/copilot/briefing.js";
 import { sendMessage, answerCallback, syncBotCommands } from "./services/telegram.js";
 import { isUserAuthorizedAsync } from "./config/constants.js";
 import { getExchangeRate, syncExchangeRate } from "./services/exchange_rate.js";
+import { notifyOwnerOfError } from "./services/alerts.js";
 
 let dashboardEtag = null;
 
@@ -94,6 +95,10 @@ async function handleUpdateSafely(update, env, origin) {
         }
     } catch (error) {
         console.error("Failed to handle Telegram update:", error);
+        await notifyOwnerOfError(env, "webhook", error, {
+            kind: update.message ? "message" : update.callback_query ? `button ${String(update.callback_query.data || "").split(":")[0]}` : "other",
+            userId: update.message?.from?.id || update.callback_query?.from?.id
+        });
         const chatId = update.message?.chat?.id || update.callback_query?.message?.chat?.id;
         if (chatId) {
             await sendMessage(
@@ -198,6 +203,7 @@ export default {
             await processDueReminders(env);
         } catch (error) {
             console.error("Scheduled reminder check failed:", error);
+            await notifyOwnerOfError(env, "cron: reminders", error);
         }
 
         try {
@@ -232,6 +238,7 @@ export default {
             }
         } catch (error) {
             console.error("Scheduled report/briefing failed:", error);
+            await notifyOwnerOfError(env, "cron: daily jobs", error);
         }
     },
 };

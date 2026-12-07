@@ -21,6 +21,14 @@ import {
     saveUserMemory
 } from "../db/queries.js";
 
+/**
+ * Request headers for the Gemini API. The key goes in a header rather than the `?key=` query
+ * string, so it never appears in URLs that end up in error messages or request logs.
+ */
+export function geminiHeaders(apiKey) {
+    return { "Content-Type": "application/json", "x-goog-api-key": apiKey };
+}
+
 export function extractGeminiCandidateText(data) {
     const parts = data?.candidates?.[0]?.content?.parts;
     if (!Array.isArray(parts) || parts.length === 0) return null;
@@ -224,10 +232,10 @@ Return ONLY pure JSON.`;
 
     for (const model of candidateModels) {
         try {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
             const response = await fetch(url, {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: geminiHeaders(apiKey),
                 body: requestBody,
                 signal: AbortSignal.timeout(6000)
             });
@@ -402,10 +410,10 @@ Return ONLY pure JSON.`;
 
     for (const model of candidateModels) {
         try {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
             const response = await fetch(url, {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: geminiHeaders(apiKey),
                 body: requestBody,
                 signal: AbortSignal.timeout(12000)
             });
@@ -1522,7 +1530,7 @@ export async function askAiCopilot(env, userQuery, context) {
                 break;
             }
             try {
-                const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${env.GEMINI_API_KEY}`;
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
                 
                 const modelGenConfig = { temperature };
                 if (model.includes("thinking") && !isThinkingMode) {
@@ -1545,7 +1553,7 @@ export async function askAiCopilot(env, userQuery, context) {
 
                 let resp = await fetch(url, {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
+                    headers: geminiHeaders(env.GEMINI_API_KEY),
                     body: requestBody,
                     signal: AbortSignal.timeout(capTimeout(timeoutMs, deadlineAt))
                 });
@@ -1561,7 +1569,7 @@ export async function askAiCopilot(env, userQuery, context) {
                     });
                     resp = await fetch(url, {
                         method: "POST",
-                        headers: { "Content-Type": "application/json" },
+                        headers: geminiHeaders(env.GEMINI_API_KEY),
                         body: fallbackBody,
                         signal: AbortSignal.timeout(capTimeout(5000, deadlineAt))
                     });
@@ -1623,7 +1631,7 @@ export async function askAiCopilot(env, userQuery, context) {
 
                             const followUpResp = await fetch(url, {
                                 method: "POST",
-                                headers: { "Content-Type": "application/json" },
+                                headers: geminiHeaders(env.GEMINI_API_KEY),
                                 body: JSON.stringify({
                                     system_instruction: { parts: [{ text: prompt }] },
                                     contents: followUpContents,
@@ -2135,10 +2143,10 @@ EXECUTIVE PRESENTATION & FORMATTING DIRECTIVES:
 
         for (const model of candidateModels) {
             try {
-                const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${env.GEMINI_API_KEY}`;
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
                 const resp = await fetch(url, {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
+                    headers: geminiHeaders(env.GEMINI_API_KEY),
                     body: googleSearchPayload,
                     signal: AbortSignal.timeout(6000)
                 });
@@ -2195,10 +2203,10 @@ Provide a clean, elegant executive briefing addressing ${addressUser}. State fac
 
         for (const model of candidateModels) {
             try {
-                const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${env.GEMINI_API_KEY}`;
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
                 const resp = await fetch(url, {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
+                    headers: geminiHeaders(env.GEMINI_API_KEY),
                     body: textPayload,
                     signal: AbortSignal.timeout(6000)
                 });
@@ -2303,10 +2311,10 @@ Rules:
 
     for (const model of candidateModels) {
         try {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${env.GEMINI_API_KEY}`;
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
             const resp = await fetch(url, {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: geminiHeaders(env.GEMINI_API_KEY),
                 body: requestBody,
                 signal: AbortSignal.timeout(6000)
             });
@@ -2509,10 +2517,10 @@ User prompt: "${userPrompt}"`;
 
         for (const model of candidateModels) {
             try {
-                const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${env.GEMINI_API_KEY}`;
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
                 const response = await fetch(url, {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
+                    headers: geminiHeaders(env.GEMINI_API_KEY),
                     body: requestBody,
                     signal: AbortSignal.timeout(8000)
                 });

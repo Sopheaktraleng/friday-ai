@@ -780,7 +780,7 @@ describe("F.R.I.D.A.Y. Tactical Assistant Engine", () => {
                             })
                         };
                     }
-                    if (sql.includes("DELETE")) {
+                    if (sql.includes("DELETE") || sql.includes("UPDATE debts")) {
                         return {
                             bind: vi.fn().mockReturnValue({
                                 run: vi.fn().mockResolvedValue({ meta: { changes: 1 } })

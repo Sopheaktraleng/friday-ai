@@ -16,6 +16,7 @@ import { getExchangeRateSync } from "../../services/exchange_rate.js";
 import { ensureTables } from "../../db/schema.js";
 import { telegram, sendMessage, safeEditOrSendMessage, sendTelegramVoice } from "../../services/telegram.js";
 import { buildAiUserContext, askAiCopilot, generateSpeechAudio } from "../../services/ai.js";
+import { enforceAiQuota } from "../../services/ai_quota.js";
 export { sendFridayTacticalBriefing } from "./briefing.js";
 
 /**
@@ -366,6 +367,8 @@ export async function handleAiCopilotQuery(env, chatId, userId, query, from, mes
             });
             return;
         }
+
+        if (!(await enforceAiQuota(env, chatId, userId))) return;
 
         const context = await buildAiUserContext(env.DB, userId, cleanQuery);
         const shouldVoice = isVoice || context.voiceMode === "on";

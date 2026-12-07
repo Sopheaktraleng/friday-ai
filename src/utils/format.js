@@ -97,3 +97,33 @@ export function json(data, status = 200) {
         },
     });
 }
+
+/**
+ * Quotes one CSV cell. Text starting with = + - @ (or tab/CR) is prefixed with ' so
+ * Excel / Google Sheets show it as text instead of running it as a formula.
+ */
+export function csvCell(value) {
+    let text = value === null || value === undefined ? "" : String(value);
+    if (/^[=+\-@\t\r]/.test(text)) {
+        text = `'${text}`;
+    }
+    return `"${text.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Builds the ledger CSV export. Starts with a UTF-8 BOM so Excel shows Khmer text correctly.
+ */
+export function buildLedgerCsv(rows) {
+    const header = "Date,Type,Category,Amount,Currency,Merchant,Note,Created At";
+    const lines = (rows || []).map(r => [
+        csvCell(r.date),
+        csvCell(r.type),
+        csvCell(r.category),
+        Number(r.amount) || 0,
+        csvCell(r.currency),
+        csvCell(r.merchant),
+        csvCell(r.note),
+        csvCell(r.created_at)
+    ].join(","));
+    return "﻿" + [header, ...lines].join("\n") + "\n";
+}

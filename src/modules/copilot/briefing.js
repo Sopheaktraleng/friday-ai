@@ -1,6 +1,6 @@
 import { today, currentTime, dateDaysAgo } from "../../utils/time.js";
 import { TIME_ZONE, GEMINI_MODELS, getAllowedUserIds, isUserAuthorizedAsync, isOwner } from "../../config/constants.js";
-import { buildAiUserContext, parseCopilotResponse, generateSpeechAudio, extractGeminiCandidateText } from "../../services/ai.js";
+import { buildAiUserContext, parseCopilotResponse, generateSpeechAudio, extractGeminiCandidateText, geminiHeaders } from "../../services/ai.js";
 import { sendMessage, sendTelegramVoice } from "../../services/telegram.js";
 import { ensureTables } from "../../db/schema.js";
 import { getUserBriefingMode, getUserVoiceMode, claimDailyBroadcast } from "../../db/queries.js";
@@ -25,10 +25,10 @@ async function callGeminiForJson(env, prompt, temperature = 0.75) {
 
     for (const model of candidateModels) {
         try {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${env.GEMINI_API_KEY}`;
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
             const resp = await fetch(url, {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: geminiHeaders(env.GEMINI_API_KEY),
                 body,
                 signal: AbortSignal.timeout(8000)
             });

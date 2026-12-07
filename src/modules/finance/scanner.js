@@ -15,6 +15,7 @@ import { ensureTables } from "../../db/schema.js";
 import { telegram, sendMessage, answerCallback, safeEditOrSendMessage } from "../../services/telegram.js";
 import { parseReceiptImage, analyzeImageWithAi, parseStatementOrInvoicePdfWithGemini } from "../../services/ai.js";
 import { sendTransactionReceipt } from "./views.js";
+import { enforceAiQuota } from "../../services/ai_quota.js";
 
 export function formatPendingScanText(scan, duplicate = null) {
     const isIncome = scan.type === "income";
@@ -319,6 +320,22 @@ export async function handleScanDiscard(env, chatId, userId, scanId, messageId, 
  * Selects the optimal photo resolution from Telegram's photo array for OCR analysis.
  * Avoids multi-megabyte raw uploads while ensuring sharp, high-contrast text (~900px to 1600px).
  */
+// Files are base64-encoded in memory (+33%) before going to the AI, and a Worker has 128 MB,
+// so refuse anything bigger than this before downloading it.
+export const MAX_SCAN_FILE_BYTES = 10 * 1024 * 1024;
+
+async function rejectOversizedFile(env, chatId, fileSize) {
+    if (!fileSize || fileSize <= MAX_SCAN_FILE_BYTES) return false;
+    const sizeMb = (fileSize / (1024 * 1024)).toFixed(1);
+    await sendMessage(
+        env,
+        chatId,
+        `⚠️ *File too large*\n\nThis file is ${sizeMb} MB. Please send one under ${MAX_SCAN_FILE_BYTES / (1024 * 1024)} MB (a screenshot or a shorter statement period works well).`,
+        { parse_mode: "Markdown" }
+    ).catch(() => {});
+    return true;
+}
+
 export function selectOptimalOcrPhoto(photoArray) {
     if (!Array.isArray(photoArray) || photoArray.length === 0) return null;
     if (photoArray.length === 1) return photoArray[0];
@@ -341,16 +358,21 @@ export async function handleImageReceipt(message, env, origin) {
     await ensureTables(env.DB);
 
     let fileId = null;
+    let fileSize = 0;
     let mimeType = "image/jpeg";
     if (message.photo && Array.isArray(message.photo) && message.photo.length > 0) {
-        const optimal = selectOptimalOcrPhoto(message.photo);
-        fileId = optimal?.file_id || message.photo[message.photo.length - 1].file_id;
+        const chosen = selectOptimalOcrPhoto(message.photo) || message.photo[message.photo.length - 1];
+        fileId = chosen?.file_id;
+        fileSize = chosen?.file_size || 0;
     } else if (message.document && message.document.mime_type && message.document.mime_type.startsWith("image/")) {
         fileId = message.document.file_id;
+        fileSize = message.document.file_size || 0;
         mimeType = message.document.mime_type;
     }
 
     if (!fileId) return;
+    if (await rejectOversizedFile(env, chatId, fileSize)) return;
+    if (!(await enforceAiQuota(env, chatId, userId))) return;
 
     try {
         await telegram(env, "sendChatAction", { chat_id: chatId, action: "typing" });
@@ -671,6 +693,8 @@ export async function handlePdfDocument(message, env, origin) {
     const fileId = message.document?.file_id;
 
     if (!fileId) return;
+    if (await rejectOversizedFile(env, chatId, message.document?.file_size || 0)) return;
+    if (!(await enforceAiQuota(env, chatId, userId))) return;
     await ensureTables(env.DB);
 
     try {

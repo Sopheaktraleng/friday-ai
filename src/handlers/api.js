@@ -1,10 +1,10 @@
 import { isUserAuthorizedAsync, isOwner, hasUserPermission, DEFAULT_GUEST_PERMISSIONS } from "../config/constants.js";
 import { getExchangeRate, getExchangeRateSync } from "../services/exchange_rate.js";
 import { today, currentTime, monthPrefix, monthRange, monthLabel, dateDaysAgo, getPreviousWorkdayDate } from "../utils/time.js";
-import { capitalize, json } from "../utils/format.js";
+import { capitalize, json, buildLedgerCsv } from "../utils/format.js";
 import { validateTelegramInitData } from "../utils/crypto.js";
 import { ensureTables } from "../db/schema.js";
-import { getAuthorizedUser, runQueryBatch, summarizeLedgerRows } from "../db/queries.js";
+import { getAuthorizedUser, runQueryBatch, summarizeLedgerRows, deleteExpenseById } from "../db/queries.js";
 
 export async function authenticateApiRequest(request, env) {
     const url = new URL(request.url);
@@ -288,16 +288,12 @@ export async function handleApiRequest(request, env) {
             if (!hasFinance) return json({ error: "Forbidden: Finance module disabled" }, 403);
             await ensureTables(env.DB);
             const { results } = await env.DB.prepare(
-                "SELECT date, category, amount, currency, type, created_at FROM expenses WHERE user_id = ? ORDER BY date ASC, id ASC"
+                "SELECT date, category, amount, currency, type, merchant, note, created_at FROM expenses WHERE user_id = ? ORDER BY date ASC, id ASC"
             )
             .bind(userId)
             .all();
 
-            let csv = "Date,Type,Category,Amount,Currency,Created At\n";
-            for (const r of (results || [])) {
-                const escapedCat = String(r.category || "").replace(/"/g, '""');
-                csv += `"${r.date}","${r.type}","${escapedCat}",${r.amount},"${r.currency}","${r.created_at}"\n`;
-            }
+            const csv = buildLedgerCsv(results);
 
             return new Response(csv, {
                 headers: {
@@ -316,11 +312,10 @@ export async function handleApiRequest(request, env) {
                 return json({ error: "Missing parameters" }, 400);
             }
 
-            const result = await env.DB.prepare("DELETE FROM expenses WHERE user_id = ? AND id = ?")
-                .bind(userId, txId)
-                .run();
+            // Shared delete path keeps any linked loan consistent with the ledger
+            const deleted = await deleteExpenseById(env.DB, userId, txId);
 
-            return json({ ok: true, changes: result.meta?.changes || 0 });
+            return json({ ok: true, changes: deleted ? 1 : 0 });
         }
 
         if (url.pathname === "/api/work/add") {
