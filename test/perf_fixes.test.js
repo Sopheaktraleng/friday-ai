@@ -163,7 +163,7 @@ describe("dashboard caching", () => {
     it("returns 304 when the browser already has the current page", async () => {
         const first = await worker.fetch(new Request("https://x.dev/dashboard"), {}, {});
         const etag = first.headers.get("ETag");
-        expect(etag).toMatch(/^"[0-9a-f]+"$/);
+        expect(etag).toMatch(/^W\/"[0-9a-f]+"$/);
 
         const second = await worker.fetch(new Request("https://x.dev/dashboard", { headers: { "If-None-Match": etag } }), {}, {});
         expect(second.status).toBe(304);

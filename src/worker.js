@@ -20,7 +20,8 @@ async function getDashboardEtag() {
     if (!dashboardEtag) {
         const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(dashboardHtml));
         const hex = Array.from(new Uint8Array(digest).slice(0, 12), b => b.toString(16).padStart(2, "0")).join("");
-        dashboardEtag = `"${hex}"`;
+        // Weak validator: Cloudflare strips strong ETags from Worker responses
+        dashboardEtag = `W/"${hex}"`;
     }
     return dashboardEtag;
 }
