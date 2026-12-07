@@ -166,3 +166,47 @@ describe("Scanner file size limit", () => {
         expect(JSON.parse(fetchSpy.mock.calls[0][1].body).text).toContain("File too large");
     });
 });
+
+describe("Deep Thought only on /think", () => {
+    // D1 batch result order used by buildAiUserContext; slot 10 is recent chat history
+    const contextDbWithHistory = history => ({
+        batch: vi.fn().mockResolvedValue(
+            Array.from({ length: 12 }, (_, i) => ({ results: i === 10 ? history : [] }))
+        ),
+        prepare: vi.fn(() => ({
+            bind: vi.fn(() => ({
+                run: vi.fn().mockResolvedValue({ meta: { changes: 1 } }),
+                first: vi.fn().mockResolvedValue(null),
+                all: vi.fn().mockResolvedValue({ results: [] })
+            }))
+        }))
+    });
+
+    const sentTexts = fetchSpy => fetchSpy.mock.calls
+        .map(c => { try { return JSON.parse(c[1]?.body || "{}").text; } catch { return undefined; } })
+        .filter(Boolean);
+
+    it("answers a plain message normally right after a Deep Thought reply", async () => {
+        const { handleAiCopilotQuery } = await import("../src/modules/copilot/handler.js");
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ ok: true, result: {} })));
+        const db = contextDbWithHistory([
+            { id: 1, role: "user", content: "/think plan my month" },
+            { id: 2, role: "model", content: "🧠 *F.R.I.D.A.Y. Deep Thought*\n\nHere is the plan, Boss." }
+        ]);
+
+        await handleAiCopilotQuery({ DB: db, TELEGRAM_BOT_TOKEN: "t" }, 1, OWNER, "hi", { id: Number(OWNER), first_name: "Boss" });
+
+        const texts = sentTexts(fetchSpy);
+        expect(texts.length).toBeGreaterThan(0);
+        expect(texts.some(t => t.includes("Deep Thought"))).toBe(false);
+    });
+
+    it("still uses Deep Thought when /think is requested", async () => {
+        const { handleAiCopilotQuery } = await import("../src/modules/copilot/handler.js");
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ ok: true, result: {} })));
+
+        await handleAiCopilotQuery({ DB: contextDbWithHistory([]), TELEGRAM_BOT_TOKEN: "t" }, 1, OWNER, "plan my month", { id: Number(OWNER), first_name: "Boss" }, null, false, true);
+
+        expect(sentTexts(fetchSpy).some(t => t.includes("Deep Thought"))).toBe(true);
+    });
+});
