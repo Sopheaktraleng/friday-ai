@@ -518,16 +518,17 @@ export async function handleAiCopilotQuery(env, chatId, userId, query, from, mes
             return;
         }
 
-        // Clean conversational response without repetitive navigation buttons.
-        // Provide only a subtle on-demand "🔊 Read Aloud" button for users lazy to read.
-        await sendMessage(env, chatId, result.reply, {
-            parse_mode: "Markdown",
-            reply_markup: {
-                inline_keyboard: [
-                    [{ text: "🔊 Read Aloud", callback_data: "speak_last" }]
-                ]
-            }
-        });
+        // Telegram renders inline buttons full-width, so attaching one to every
+        // reply makes short acknowledgements ("Understood, Boss.") look cluttered.
+        // Only offer read-aloud when the reply is long enough to be worth hearing.
+        const READ_ALOUD_MIN_CHARS = 120;
+        const extra = { parse_mode: "Markdown" };
+        if (result.reply.length >= READ_ALOUD_MIN_CHARS) {
+            extra.reply_markup = {
+                inline_keyboard: [[{ text: "🔊 Listen", callback_data: "speak_last" }]]
+            };
+        }
+        await sendMessage(env, chatId, result.reply, extra);
     } catch (criticalErr) {
         console.error("Critical handleAiCopilotQuery error:", criticalErr);
         await sendMessage(

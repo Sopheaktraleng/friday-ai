@@ -160,7 +160,7 @@ export async function handleRealTimeSearchCommand(env, chatId, userId, query, me
     const keyboard = {
         inline_keyboard: [
             [
-                { text: "🔊 Read Aloud", callback_data: "speak_last" },
+                { text: "🔊 Listen", callback_data: "speak_last" },
                 { text: "🏠 Main Hub", callback_data: "hub" }
             ]
         ]
