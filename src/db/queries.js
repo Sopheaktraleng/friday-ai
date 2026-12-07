@@ -1,5 +1,5 @@
 import { getExchangeRateSync } from "../services/exchange_rate.js";
-import { today, monthPrefix } from "../utils/time.js";
+import { today, monthRange } from "../utils/time.js";
 import { formatAmount, normalizeCategory } from "../utils/format.js";
 
 export async function wasUpdateProcessed(db, updateId) {
@@ -137,8 +137,8 @@ export async function getFinancialSummary(db, userId, period) {
         condition = "AND date = ?";
         bindParams.push(today());
     } else if (period === "month") {
-        condition = "AND date LIKE ?";
-        bindParams.push(`${monthPrefix()}%`);
+        condition = "AND date >= ? AND date < ?";
+        bindParams.push(...monthRange());
     }
 
     const { results } = await db.prepare(
@@ -150,21 +150,27 @@ export async function getFinancialSummary(db, userId, period) {
     .bind(...bindParams)
     .all();
 
+    return summarizeLedgerRows(results);
+}
+
+/**
+ * Folds `SELECT type, currency, SUM(amount) AS total ... GROUP BY type, currency` rows into
+ * per-currency income/expense totals plus KHR-converted totals and balance.
+ */
+export function summarizeLedgerRows(rows) {
     let incomeUsd = 0;
     let incomeKhr = 0;
     let expenseUsd = 0;
     let expenseKhr = 0;
 
-    if (results) {
-        for (const row of results) {
-            const amount = Number(row.total || 0);
-            if (row.type === "income") {
-                if (row.currency === "USD") incomeUsd += amount;
-                else incomeKhr += amount;
-            } else {
-                if (row.currency === "USD") expenseUsd += amount;
-                else expenseKhr += amount;
-            }
+    for (const row of rows || []) {
+        const amount = Number(row.total || 0);
+        if (row.type === "income") {
+            if (row.currency === "USD") incomeUsd += amount;
+            else incomeKhr += amount;
+        } else {
+            if (row.currency === "USD") expenseUsd += amount;
+            else expenseKhr += amount;
         }
     }
 
@@ -203,8 +209,8 @@ export async function getPeriodStats(db, userId, period) {
     let params = [userId, today()];
     
     if (period === "month") {
-        condition = "date LIKE ?";
-        params = [userId, `${monthPrefix()}%`];
+        condition = "date >= ? AND date < ?";
+        params = [userId, ...monthRange()];
     } else if (period === "all") {
         condition = "1 = 1";
         params = [userId];
@@ -243,8 +249,8 @@ export async function getCategoryRows(db, userId, period, limit) {
     let params = [userId, today(), limit];
 
     if (period === "month") {
-        condition = "date LIKE ?";
-        params = [userId, `${monthPrefix()}%`, limit];
+        condition = "date >= ? AND date < ?";
+        params = [userId, ...monthRange(), limit];
     } else if (period === "all") {
         condition = "1 = 1";
         params = [userId, limit];
@@ -1244,3 +1250,25 @@ export async function deleteDebt(db, userId, debtId) {
 
 
 
+
+/**
+ * Runs bound statements in a single D1 round-trip via db.batch() and returns their result sets
+ * (`{ results }` per statement, in order). Falls back to parallel `.all()` calls when the binding
+ * (or a test mock) has no batch support.
+ */
+export async function runQueryBatch(db, statements) {
+    if (typeof db?.batch === "function") {
+        try {
+            const res = await db.batch(statements);
+            if (Array.isArray(res) && res.length === statements.length) {
+                return res.map(r => ({ results: r?.results || [] }));
+            }
+        } catch (e) {
+            console.warn("runQueryBatch: batch failed, falling back to parallel queries:", e.message);
+        }
+    }
+    return Promise.all(statements.map(async stmt => {
+        const r = await stmt.all();
+        return { results: r?.results || [] };
+    }));
+}

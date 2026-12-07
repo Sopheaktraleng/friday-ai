@@ -1,4 +1,4 @@
-import { today, currentTime, monthPrefix, monthLabel } from "../../utils/time.js";
+import { today, currentTime, monthPrefix, monthRange, monthLabel } from "../../utils/time.js";
 import { capitalize, getWorkCategoryIcon } from "../../utils/format.js";
 import { ensureTables } from "../../db/schema.js";
 import { sendMessage, safeEditOrSendMessage } from "../../services/telegram.js";
@@ -60,8 +60,8 @@ export async function handleAddWorkLogCommand(env, chatId, userId, text, from) {
 
     const monthStr = monthPrefix();
     const countRow = await env.DB.prepare(
-        "SELECT COUNT(*) as count FROM work_logs WHERE user_id = ? AND date LIKE ?"
-    ).bind(userId, `${monthStr}%`).first();
+        "SELECT COUNT(*) as count FROM work_logs WHERE user_id = ? AND date >= ? AND date < ?"
+    ).bind(userId, ...monthRange(monthStr)).first();
     const monthCount = countRow?.count || 1;
 
     const icon = getWorkCategoryIcon(category);
@@ -89,8 +89,8 @@ export async function handleListTodayTasksCommand(env, chatId, userId, messageId
             "SELECT id, time, content, category FROM work_logs WHERE user_id = ? AND date = ? ORDER BY id ASC"
         ).bind(userId, todayDate).all(),
         env.DB.prepare(
-            "SELECT COUNT(*) as count FROM work_logs WHERE user_id = ? AND date LIKE ?"
-        ).bind(userId, `${monthStr}%`).first()
+            "SELECT COUNT(*) as count FROM work_logs WHERE user_id = ? AND date >= ? AND date < ?"
+        ).bind(userId, ...monthRange(monthStr)).first()
     ]);
 
     const tasks = todayRows.results || [];
@@ -235,14 +235,14 @@ export async function handleTasksMonthStatsCommand(env, chatId, userId, messageI
 
     const [totalRow, activeDaysRow, categoryRows] = await Promise.all([
         env.DB.prepare(
-            "SELECT COUNT(*) as count FROM work_logs WHERE user_id = ? AND date LIKE ?"
-        ).bind(userId, `${monthStr}%`).first(),
+            "SELECT COUNT(*) as count FROM work_logs WHERE user_id = ? AND date >= ? AND date < ?"
+        ).bind(userId, ...monthRange(monthStr)).first(),
         env.DB.prepare(
-            "SELECT COUNT(DISTINCT date) as days FROM work_logs WHERE user_id = ? AND date LIKE ?"
-        ).bind(userId, `${monthStr}%`).first(),
+            "SELECT COUNT(DISTINCT date) as days FROM work_logs WHERE user_id = ? AND date >= ? AND date < ?"
+        ).bind(userId, ...monthRange(monthStr)).first(),
         env.DB.prepare(
-            "SELECT category, COUNT(*) as count FROM work_logs WHERE user_id = ? AND date LIKE ? GROUP BY category ORDER BY count DESC"
-        ).bind(userId, `${monthStr}%`).all()
+            "SELECT category, COUNT(*) as count FROM work_logs WHERE user_id = ? AND date >= ? AND date < ? GROUP BY category ORDER BY count DESC"
+        ).bind(userId, ...monthRange(monthStr)).all()
     ]);
 
     const totalCount = totalRow?.count || 0;

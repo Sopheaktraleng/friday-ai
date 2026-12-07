@@ -1,10 +1,10 @@
-import { isUserAuthorized, isOwner, hasUserPermission, DEFAULT_GUEST_PERMISSIONS } from "../config/constants.js";
-import { getExchangeRateSync } from "../services/exchange_rate.js";
-import { today, currentTime, monthPrefix, monthLabel, dateDaysAgo, getPreviousWorkdayDate } from "../utils/time.js";
+import { isUserAuthorizedAsync, isOwner, hasUserPermission, DEFAULT_GUEST_PERMISSIONS } from "../config/constants.js";
+import { getExchangeRate, getExchangeRateSync } from "../services/exchange_rate.js";
+import { today, currentTime, monthPrefix, monthRange, monthLabel, dateDaysAgo, getPreviousWorkdayDate } from "../utils/time.js";
 import { capitalize, json } from "../utils/format.js";
 import { validateTelegramInitData } from "../utils/crypto.js";
 import { ensureTables } from "../db/schema.js";
-import { getFinancialSummary, getCategoryRows, getAuthorizedUser } from "../db/queries.js";
+import { getAuthorizedUser, runQueryBatch, summarizeLedgerRows } from "../db/queries.js";
 
 export async function authenticateApiRequest(request, env) {
     const url = new URL(request.url);
@@ -19,20 +19,20 @@ export async function authenticateApiRequest(request, env) {
         if (requestedUserId && requestedUserId !== validated.userId) {
             return { error: "Forbidden: user_id does not match Telegram session", status: 403 };
         }
-        if (!isUserAuthorized(validated.userId, env)) {
+        if (!(await isUserAuthorizedAsync(env.DB, validated.userId, env))) {
             return { error: "Forbidden: User not authorized", status: 403 };
         }
         return { userId: validated.userId, user: validated.user };
     }
 
-    // Allow dev bypass on localhost only in non-production or if no bot token is configured
+    // Dev bypass: only on localhost and only outside production
     const isLocalhost = url.hostname === "localhost" || url.hostname === "127.0.0.1";
     const isDevEnv = env.ENVIRONMENT !== "production";
-    if ((isLocalhost && isDevEnv) || !env.TELEGRAM_BOT_TOKEN) {
+    if (isLocalhost && isDevEnv) {
         if (!requestedUserId) {
             return { error: "Missing user_id parameter", status: 400 };
         }
-        if (!isUserAuthorized(requestedUserId, env)) {
+        if (!(await isUserAuthorizedAsync(env.DB, requestedUserId, env))) {
             return { error: "Forbidden: User not authorized", status: 403 };
         }
         return { userId: requestedUserId, user: { id: requestedUserId } };
@@ -48,6 +48,11 @@ export async function handleApiRequest(request, env) {
         return json({ error: auth.error }, auth.status || 401);
     }
     const userId = auth.userId;
+
+    // Load the current exchange rate (memory-cached, re-read from D1 hourly)
+    if (env.DB) {
+        await getExchangeRate(env.DB).catch(() => {});
+    }
 
     const isBoss = isOwner(userId, env);
     let guestUser = null;
@@ -65,62 +70,78 @@ export async function handleApiRequest(request, env) {
         if (url.pathname === "/api/data") {
             await ensureTables(env.DB);
             const exchangeRate = getExchangeRateSync();
-            const summary = hasFinance ? await getFinancialSummary(env.DB, userId, "all") : { balanceKhr: 0, totalIncomeInKhr: 0, totalExpenseInKhr: 0 };
-            const categories = hasFinance ? await getCategoryRows(env.DB, userId, "month", 10) : [];
 
+            let summary = { balanceKhr: 0, totalIncomeInKhr: 0, totalExpenseInKhr: 0 };
+            let categories = [];
             let daily = [];
             let recentRows = { results: [] };
             let budgetKhr = 0;
             let monthExpenseKhr = 0;
+            let activeReminder = null;
 
+            const past7Days = [];
+            for (let i = 6; i >= 0; i--) {
+                past7Days.push(dateDaysAgo(i));
+            }
+            const [monthStart, monthEnd] = monthRange();
+
+            // All dashboard reads go to D1 in a single batched round-trip
+            const statements = [];
+            const slot = {};
             if (hasFinance) {
-                // Optimized: Single SQL query with GROUP BY instead of 7 sequential roundtrips
-                const past7Days = [];
-                for (let i = 6; i >= 0; i--) {
-                    past7Days.push(dateDaysAgo(i));
-                }
-                const minDate = past7Days[0];
-                const maxDate = past7Days[past7Days.length - 1];
-
-                const dayRows = await env.DB.prepare(
+                slot.all = statements.push(env.DB.prepare(
+                    "SELECT type, currency, SUM(amount) AS total FROM expenses WHERE user_id = ? GROUP BY type, currency"
+                ).bind(userId)) - 1;
+                slot.month = statements.push(env.DB.prepare(
+                    "SELECT type, currency, SUM(amount) AS total FROM expenses WHERE user_id = ? AND date >= ? AND date < ? GROUP BY type, currency"
+                ).bind(userId, monthStart, monthEnd)) - 1;
+                slot.categories = statements.push(env.DB.prepare(
+                    `SELECT category,
+                            SUM(CASE WHEN currency = 'USD' THEN amount * ${exchangeRate} ELSE amount END) AS total,
+                            COUNT(*) AS count
+                     FROM expenses
+                     WHERE user_id = ? AND type = 'expense' AND date >= ? AND date < ?
+                     GROUP BY LOWER(category)
+                     ORDER BY total DESC
+                     LIMIT 10`
+                ).bind(userId, monthStart, monthEnd)) - 1;
+                slot.daily = statements.push(env.DB.prepare(
                     `SELECT date, COALESCE(SUM(CASE WHEN currency = 'USD' THEN amount * ${exchangeRate} ELSE amount END), 0) AS total
                      FROM expenses
                      WHERE user_id = ? AND type = 'expense' AND date >= ? AND date <= ?
                      GROUP BY date`
-                )
-                .bind(userId, minDate, maxDate)
-                .all();
-
-                const totalsMap = new Map((dayRows.results || []).map(r => [r.date, Number(r.total || 0)]));
-                daily = past7Days.map(d => ({
-                    date: d,
-                    total: totalsMap.get(d) || 0,
-                }));
-
-                recentRows = await env.DB.prepare(
+                ).bind(userId, past7Days[0], past7Days[past7Days.length - 1])) - 1;
+                slot.recent = statements.push(env.DB.prepare(
                     `SELECT id, amount, category, type, currency, date, created_at
                      FROM expenses
                      WHERE user_id = ?
                      ORDER BY date DESC, id DESC
                      LIMIT 10`
-                )
-                .bind(userId)
-                .all();
-
-                const settingsRow = await env.DB.prepare(
+                ).bind(userId)) - 1;
+                slot.settings = statements.push(env.DB.prepare(
                     "SELECT monthly_budget FROM user_settings WHERE user_id = ?"
-                )
-                .bind(userId)
-                .first();
-                budgetKhr = settingsRow?.monthly_budget || 0;
-
-                const monthSummary = await getFinancialSummary(env.DB, userId, "month");
-                monthExpenseKhr = monthSummary?.totalExpenseInKhr || 0;
+                ).bind(userId)) - 1;
+            }
+            if (hasReminders) {
+                slot.reminder = statements.push(env.DB.prepare(
+                    "SELECT id, title, reminder_time, frequency, type, is_active FROM reminders WHERE user_id = ? AND is_active = 1 ORDER BY (CASE WHEN type = 'lunchbox' THEN 0 ELSE 1 END), id ASC LIMIT 1"
+                ).bind(userId)) - 1;
             }
 
-        const activeReminder = hasReminders ? await env.DB.prepare(
-            "SELECT id, title, reminder_time, frequency, type, is_active FROM reminders WHERE user_id = ? AND is_active = 1 ORDER BY (CASE WHEN type = 'lunchbox' THEN 0 ELSE 1 END), id ASC LIMIT 1"
-        ).bind(userId).first() : null;
+            const results = statements.length > 0 ? await runQueryBatch(env.DB, statements) : [];
+
+            if (hasFinance) {
+                summary = summarizeLedgerRows(results[slot.all].results);
+                monthExpenseKhr = summarizeLedgerRows(results[slot.month].results).totalExpenseInKhr || 0;
+                categories = results[slot.categories].results;
+                const totalsMap = new Map(results[slot.daily].results.map(r => [r.date, Number(r.total || 0)]));
+                daily = past7Days.map(d => ({ date: d, total: totalsMap.get(d) || 0 }));
+                recentRows = results[slot.recent];
+                budgetKhr = results[slot.settings].results[0]?.monthly_budget || 0;
+            }
+            if (hasReminders) {
+                activeReminder = results[slot.reminder].results[0] || null;
+            }
 
         return json({
             summary,
@@ -172,10 +193,12 @@ export async function handleApiRequest(request, env) {
             query += " ORDER BY date DESC, id DESC LIMIT ? OFFSET ?";
             params.push(limit, offset);
 
-            const countRow = await env.DB.prepare(countQuery).bind(...countParams).first();
-            const total = Number(countRow?.count || 0);
-
-            const { results } = await env.DB.prepare(query).bind(...params).all();
+            const [countRes, pageRes] = await runQueryBatch(env.DB, [
+                env.DB.prepare(countQuery).bind(...countParams),
+                env.DB.prepare(query).bind(...params)
+            ]);
+            const total = Number(countRes.results[0]?.count || 0);
+            const results = pageRes.results;
 
             return json({
                 transactions: results || [],
@@ -193,46 +216,45 @@ export async function handleApiRequest(request, env) {
             const mPrefix = monthPrefix();
             const prevDate = getPreviousWorkdayDate();
 
-            // Month count & active days
-            const monthRows = await env.DB.prepare(
-                "SELECT date, category FROM work_logs WHERE user_id = ? AND date LIKE ? ORDER BY date DESC, id DESC"
-            ).bind(userId, `${mPrefix}%`).all();
-            const monthLogs = monthRows.results || [];
+            const [monthStart, monthEnd] = monthRange(mPrefix);
+            const workSql = "SELECT id, date, time, content, category FROM work_logs WHERE user_id = ? AND date = ? ORDER BY id ASC";
+
+            // One round-trip for month stats, today, previous workday, fallback date and recent logs
+            const [monthRes, todayRes, prevRes, fallbackRes, recentRes] = await runQueryBatch(env.DB, [
+                env.DB.prepare(
+                    "SELECT date, category FROM work_logs WHERE user_id = ? AND date >= ? AND date < ? ORDER BY date DESC, id DESC"
+                ).bind(userId, monthStart, monthEnd),
+                env.DB.prepare(
+                    "SELECT id, date, time, content, category, created_at FROM work_logs WHERE user_id = ? AND date = ? ORDER BY id DESC"
+                ).bind(userId, curDate),
+                env.DB.prepare(workSql).bind(userId, prevDate),
+                env.DB.prepare(
+                    "SELECT DISTINCT date FROM work_logs WHERE user_id = ? AND date < ? ORDER BY date DESC LIMIT 1"
+                ).bind(userId, curDate),
+                env.DB.prepare(
+                    "SELECT id, date, time, content, category, created_at FROM work_logs WHERE user_id = ? ORDER BY date DESC, time DESC, id DESC LIMIT 50"
+                ).bind(userId)
+            ]);
+
+            const monthLogs = monthRes.results;
             const activeDays = new Set(monthLogs.map(r => r.date)).size;
 
-            // Category counts
             const catCounts = {};
             for (const l of monthLogs) {
                 catCounts[l.category] = (catCounts[l.category] || 0) + 1;
             }
 
-            // Today's logs
-            const todayRows = await env.DB.prepare(
-                "SELECT id, date, time, content, category, created_at FROM work_logs WHERE user_id = ? AND date = ? ORDER BY id DESC"
-            ).bind(userId, curDate).all();
-
-            // Previous workday logs
-            let prevRows = await env.DB.prepare(
-                "SELECT id, date, time, content, category FROM work_logs WHERE user_id = ? AND date = ? ORDER BY id ASC"
-            ).bind(userId, prevDate).all();
-
+            const todayRows = todayRes;
+            let prevRows = prevRes;
             let effectivePrevDate = prevDate;
-            if (!prevRows.results || prevRows.results.length === 0) {
-                const fallbackRow = await env.DB.prepare(
-                    "SELECT DISTINCT date FROM work_logs WHERE user_id = ? AND date < ? ORDER BY date DESC LIMIT 1"
-                ).bind(userId, curDate).first();
-                if (fallbackRow?.date) {
-                    effectivePrevDate = fallbackRow.date;
-                    prevRows = await env.DB.prepare(
-                        "SELECT id, date, time, content, category FROM work_logs WHERE user_id = ? AND date = ? ORDER BY id ASC"
-                    ).bind(userId, effectivePrevDate).all();
-                }
+            const fallbackDate = fallbackRes.results[0]?.date;
+            if (prevRows.results.length === 0 && fallbackDate) {
+                // Rare path: no logs on the previous workday, so load the most recent earlier day
+                effectivePrevDate = fallbackDate;
+                prevRows = await env.DB.prepare(workSql).bind(userId, effectivePrevDate).all();
             }
 
-            // Recent logs
-            const recentRows = await env.DB.prepare(
-                "SELECT id, date, time, content, category, created_at FROM work_logs WHERE user_id = ? ORDER BY date DESC, time DESC, id DESC LIMIT 50"
-            ).bind(userId).all();
+            const recentRows = recentRes;
 
             return json({
                 stats: {

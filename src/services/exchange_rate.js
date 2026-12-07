@@ -4,6 +4,9 @@ export const DEFAULT_EXCHANGE_RATE = 4000;
 export const NBC_EXCHANGE_RATE_URL = "https://www.nbc.gov.kh/english/economic_research/exchange_rate.php";
 export const FALLBACK_EXCHANGE_RATE_URL = "https://open.exchangerate-api.com/v6/latest/USD";
 
+// How long a cached rate is trusted before D1 is re-read (the cron sync runs in another isolate)
+export const EXCHANGE_RATE_CACHE_TTL_MS = 60 * 60 * 1000;
+
 // In-memory module-level cache for zero-latency lookups (<0.001ms)
 let memoryCache = {
     rate: DEFAULT_EXCHANGE_RATE,
@@ -201,7 +204,10 @@ export function getExchangeRateSync() {
  * @returns {Promise<number>} Active exchange rate
  */
 export async function getExchangeRate(db = null) {
-    if (memoryCache.fetchedAtMs > 0) {
+    // Re-read D1 once the cached value is older than the TTL, so isolates that did not
+    // run the daily sync themselves still pick up the new rate.
+    const isFresh = memoryCache.fetchedAtMs > 0 && (Date.now() - memoryCache.fetchedAtMs) < EXCHANGE_RATE_CACHE_TTL_MS;
+    if (isFresh || (memoryCache.fetchedAtMs > 0 && !db)) {
         return memoryCache.rate;
     }
 
@@ -217,6 +223,10 @@ export async function getExchangeRate(db = null) {
             };
             return memoryCache.rate;
         }
+        // No stored rate: keep the current value and wait another TTL before re-reading D1
+        if (memoryCache.fetchedAtMs > 0) {
+            memoryCache.fetchedAtMs = Date.now();
+        }
     }
 
     return memoryCache.rate;
@@ -229,7 +239,7 @@ export async function getExchangeRate(db = null) {
  * @returns {Promise<{rate: number, source: string, date: string|null, updatedAt: string|null}>}
  */
 export async function getExchangeRateDetails(db = null) {
-    if (memoryCache.fetchedAtMs === 0 && db) {
+    if (db) {
         await getExchangeRate(db);
     }
     return {

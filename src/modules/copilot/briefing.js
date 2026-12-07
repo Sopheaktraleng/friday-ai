@@ -1,5 +1,5 @@
 import { today, currentTime, dateDaysAgo } from "../../utils/time.js";
-import { TIME_ZONE, GEMINI_MODELS, getAllowedUserIds, isUserAuthorized, isOwner } from "../../config/constants.js";
+import { TIME_ZONE, GEMINI_MODELS, getAllowedUserIds, isUserAuthorizedAsync, isOwner } from "../../config/constants.js";
 import { buildAiUserContext, parseCopilotResponse, generateSpeechAudio, extractGeminiCandidateText } from "../../services/ai.js";
 import { sendMessage, sendTelegramVoice } from "../../services/telegram.js";
 import { ensureTables } from "../../db/schema.js";
@@ -159,7 +159,7 @@ export async function sendDailyScheduledBriefings(env) {
 
         for (const userId of candidateUserIds) {
             try {
-                if (!isUserAuthorized(userId, env)) {
+                if (!(await isUserAuthorizedAsync(env.DB, userId, env))) {
                     continue;
                 }
 

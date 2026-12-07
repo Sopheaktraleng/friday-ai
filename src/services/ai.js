@@ -1,6 +1,6 @@
 import { TIME_ZONE, GEMINI_MODELS, GEMINI_FAST_MODELS, GEMINI_THINKING_MODELS, GROQ_MODELS, GROQ_THINKING_MODELS, OPENROUTER_MODELS, isOwner } from "../config/constants.js";
 import { getExchangeRateSync } from "./exchange_rate.js";
-import { today, currentTime, monthPrefix, normalizeReminderTime } from "../utils/time.js";
+import { today, currentTime, monthPrefix, monthRange, normalizeReminderTime } from "../utils/time.js";
 import { cleanMd, normalizeCategory } from "../utils/format.js";
 import { arrayBufferToBase64 } from "../utils/crypto.js";
 import { isRealTimeSearchQuery, contextualizeQuery } from "../utils/natural.js";
@@ -504,16 +504,16 @@ export async function buildAiUserContext(db, userId, userQuery = null) {
                     `SELECT type, currency, SUM(amount) AS total FROM expenses WHERE user_id = ? AND date = ? GROUP BY type, currency`
                 ).bind(userId, curDate),
                 db.prepare(
-                    `SELECT type, currency, SUM(amount) AS total FROM expenses WHERE user_id = ? AND date LIKE ? GROUP BY type, currency`
-                ).bind(userId, `${curMonth}%`),
+                    `SELECT type, currency, SUM(amount) AS total FROM expenses WHERE user_id = ? AND date >= ? AND date < ? GROUP BY type, currency`
+                ).bind(userId, ...monthRange(curMonth)),
                 db.prepare(
                     `SELECT type, currency, SUM(amount) AS total FROM expenses WHERE user_id = ? GROUP BY type, currency`
                 ).bind(userId),
                 db.prepare(
                     `SELECT category, SUM(CASE WHEN currency = 'USD' THEN amount * ${exchangeRate} ELSE amount END) AS total, COUNT(*) AS count
-                     FROM expenses WHERE user_id = ? AND type = 'expense' AND date LIKE ?
+                     FROM expenses WHERE user_id = ? AND type = 'expense' AND date >= ? AND date < ?
                      GROUP BY LOWER(category) ORDER BY total DESC LIMIT 5`
-                ).bind(userId, `${curMonth}%`),
+                ).bind(userId, ...monthRange(curMonth)),
                 db.prepare(
                     `SELECT category, SUM(CASE WHEN currency = 'USD' THEN amount * ${exchangeRate} ELSE amount END) AS total, COUNT(*) AS count
                      FROM expenses WHERE user_id = ? AND type = 'expense' AND date = ?
@@ -1253,6 +1253,22 @@ export function buildOpenAiMessages(chatHistory = [], currentQuery, systemPrompt
 /**
  * Robust dispatcher for OpenAI-compatible LLM endpoints (Groq LPU and OpenRouter).
  */
+// Telegram updates run inside ctx.waitUntil(), which Cloudflare cancels ~30s after the webhook
+// response. The whole provider cascade must finish well inside that, leaving time for the reply.
+export const COPILOT_DEADLINE_MS = 18000;
+export const COPILOT_THINKING_DEADLINE_MS = 22000;
+const MIN_ATTEMPT_MS = 1000;
+
+function msUntil(deadlineAt) {
+    return deadlineAt - Date.now();
+}
+
+/** Caps a per-request timeout to the time left before the overall deadline. */
+function capTimeout(timeoutMs, deadlineAt) {
+    if (!deadlineAt) return timeoutMs;
+    return Math.max(1, Math.min(timeoutMs, msUntil(deadlineAt)));
+}
+
 export async function callOpenAiCompatibleApi({
     apiKey,
     baseUrl = "https://api.groq.com/openai/v1",
@@ -1260,11 +1276,16 @@ export async function callOpenAiCompatibleApi({
     messages = [],
     temperature = 0.2,
     jsonMode = true,
-    timeoutMs = 4500
+    timeoutMs = 4500,
+    deadlineAt = null
 }) {
     if (!apiKey || !Array.isArray(models) || models.length === 0) return null;
 
     for (const model of models) {
+        if (deadlineAt && msUntil(deadlineAt) < MIN_ATTEMPT_MS) {
+            console.warn("OpenAI-compatible cascade stopped: overall AI deadline reached");
+            break;
+        }
         try {
             const body = {
                 model,
@@ -1283,14 +1304,15 @@ export async function callOpenAiCompatibleApi({
                     "Content-Type": "application/json"
                 },
                 body: JSON.stringify(body),
-                signal: AbortSignal.timeout(timeoutMs)
+                signal: AbortSignal.timeout(capTimeout(timeoutMs, deadlineAt))
             });
 
             if (!resp.ok) {
                 const errText = await resp.text().catch(() => "");
                 console.warn(`OpenAI-compatible model ${model} failed (${resp.status}):`, errText);
                 // If strict JSON grammar validation failed, retry immediately without response_format constraint
-                if (resp.status === 400 && jsonMode && (errText.includes("json_validate_failed") || errText.includes("output_parse_failed"))) {
+                if (resp.status === 400 && jsonMode && (errText.includes("json_validate_failed") || errText.includes("output_parse_failed"))
+                    && (!deadlineAt || msUntil(deadlineAt) >= MIN_ATTEMPT_MS)) {
                     try {
                         const fallbackBody = { ...body };
                         delete fallbackBody.response_format;
@@ -1301,7 +1323,7 @@ export async function callOpenAiCompatibleApi({
                                 "Content-Type": "application/json"
                             },
                             body: JSON.stringify(fallbackBody),
-                            signal: AbortSignal.timeout(timeoutMs)
+                            signal: AbortSignal.timeout(capTimeout(timeoutMs, deadlineAt))
                         });
                         if (retryResp.ok) {
                             const retryJson = await retryResp.json();
@@ -1331,6 +1353,7 @@ export async function callOpenAiCompatibleApi({
 }
 
 export async function askAiCopilot(env, userQuery, context) {
+    const deadlineAt = Date.now() + (context?.isThinking === true ? COPILOT_THINKING_DEADLINE_MS : COPILOT_DEADLINE_MS);
     let liveWebContext = "";
     if (env?.TAVILY_API_KEY || env?.GEMINI_API_KEY) {
         const contextualTarget = contextualizeQuery(userQuery, context?.chatHistory);
@@ -1343,7 +1366,12 @@ export async function askAiCopilot(env, userQuery, context) {
 
         if (isSearchable && !isInternalFinance) {
             try {
-                const searchResults = await searchLiveWeb(contextualTarget, 4, env);
+                // Grounding is optional: give up after 6s so the model cascade keeps most of the deadline
+                let searchTimer;
+                const searchResults = await Promise.race([
+                    searchLiveWeb(contextualTarget, 4, env),
+                    new Promise(resolve => { searchTimer = setTimeout(() => resolve([]), 6000); })
+                ]).finally(() => clearTimeout(searchTimer));
                 if (Array.isArray(searchResults) && searchResults.length > 0) {
                     liveWebContext = `\n<verified_live_web_context>\n=== VERIFIED REAL-TIME SEARCH GROUNDING (GROUND TRUTH FACTS) ===\n${searchResults.map((r, i) => `[Source ${i + 1}] (${r.title}) - ${r.url}\n${r.snippet}`).join("\n\n")}\n</verified_live_web_context>\n`;
                 }
@@ -1375,7 +1403,8 @@ export async function askAiCopilot(env, userQuery, context) {
                     messages: groqThinkingMessages,
                     temperature: 0.25,
                     jsonMode: true,
-                    timeoutMs: 8000
+                    timeoutMs: 8000,
+                    deadlineAt
                 });
 
                 if (groqRes && groqRes.text) {
@@ -1403,7 +1432,8 @@ export async function askAiCopilot(env, userQuery, context) {
                     messages: orMessages,
                     temperature: 0.35,
                     jsonMode: true,
-                    timeoutMs: 7000
+                    timeoutMs: 7000,
+                    deadlineAt
                 });
 
                 if (orRes && orRes.text) {
@@ -1433,7 +1463,8 @@ export async function askAiCopilot(env, userQuery, context) {
                 messages: groqMessages,
                 temperature: 0.2,
                 jsonMode: true,
-                timeoutMs: 3500
+                timeoutMs: 3500,
+                deadlineAt
             });
 
             if (groqRes && groqRes.text) {
@@ -1486,7 +1517,7 @@ export async function askAiCopilot(env, userQuery, context) {
         const maxBudgetMs = isThinkingMode ? 12000 : 7000;
 
         for (const model of candidateModels) {
-            if (Date.now() - startTime > maxBudgetMs) {
+            if (Date.now() - startTime > maxBudgetMs || msUntil(deadlineAt) < MIN_ATTEMPT_MS) {
                 console.warn(`Gemini Copilot time budget exceeded (${Date.now() - startTime}ms), aborting further model attempts`);
                 break;
             }
@@ -1516,11 +1547,11 @@ export async function askAiCopilot(env, userQuery, context) {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: requestBody,
-                    signal: AbortSignal.timeout(timeoutMs)
+                    signal: AbortSignal.timeout(capTimeout(timeoutMs, deadlineAt))
                 });
 
                 // Fallback to monolithic prompt if model rejects tools or system_instruction
-                if (!resp.ok && resp.status === 400) {
+                if (!resp.ok && resp.status === 400 && msUntil(deadlineAt) >= MIN_ATTEMPT_MS) {
                     const fallbackBody = JSON.stringify({
                         contents: [{ parts: [{ text: prompt }] }],
                         generationConfig: {
@@ -1532,7 +1563,7 @@ export async function askAiCopilot(env, userQuery, context) {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: fallbackBody,
-                        signal: AbortSignal.timeout(5000)
+                        signal: AbortSignal.timeout(capTimeout(5000, deadlineAt))
                     });
                 }
 
@@ -1582,7 +1613,7 @@ export async function askAiCopilot(env, userQuery, context) {
                     }
 
                     // If a query tool was called, run a follow-up turn so Gemini synthesizes retrieved telemetry
-                    if (hasQueryTool && context?.db) {
+                    if (hasQueryTool && context?.db && msUntil(deadlineAt) >= MIN_ATTEMPT_MS) {
                         try {
                             const followUpContents = [
                                 ...contents,
@@ -1598,7 +1629,7 @@ export async function askAiCopilot(env, userQuery, context) {
                                     contents: followUpContents,
                                     generationConfig: { temperature: 0.3 }
                                 }),
-                                signal: AbortSignal.timeout(9000)
+                                signal: AbortSignal.timeout(capTimeout(9000, deadlineAt))
                             });
 
                             if (followUpResp.ok) {
@@ -1687,14 +1718,19 @@ export async function askAiCopilot(env, userQuery, context) {
         }
     }
 
-    if (env.AI && !context?.isThinking) {
+    // Workers AI has no abort signal: only start it if there is real time left
+    if (env.AI && !context?.isThinking && msUntil(deadlineAt) >= 3000) {
         try {
             const historyMessages = (context?.chatHistory || []).map(m => ({
                 role: m.role === "model" ? "assistant" : "user",
                 content: m.content
             }));
 
-            const aiResp = await env.AI.run("@cf/meta/llama-3.2-3b-instruct", {
+            let raceTimer;
+            const deadlineGuard = new Promise((_, reject) => {
+                raceTimer = setTimeout(() => reject(new Error("Workers AI exceeded overall deadline")), msUntil(deadlineAt));
+            });
+            const aiResp = await Promise.race([deadlineGuard, env.AI.run("@cf/meta/llama-3.2-3b-instruct", {
                 messages: [
                     {
                         role: "system",
@@ -1708,7 +1744,7 @@ export async function askAiCopilot(env, userQuery, context) {
                 ],
                 max_tokens: 1024,
                 temperature: 0.2
-            });
+            })]).finally(() => clearTimeout(raceTimer));
 
             const outputText = aiResp?.response || (typeof aiResp === "string" ? aiResp : JSON.stringify(aiResp));
             const parsed = parseCopilotResponse(outputText);

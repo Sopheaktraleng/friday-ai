@@ -4,7 +4,7 @@
   <img src="https://img.shields.io/badge/Runtime-Cloudflare%20Workers-orange?style=flat-square&logo=cloudflare" alt="Cloudflare Workers" />
   <img src="https://img.shields.io/badge/Database-Cloudflare%20D1%20(SQLite)-blue?style=flat-square&logo=sqlite" alt="Cloudflare D1" />
   <img src="https://img.shields.io/badge/Inference-Groq%20LPU%20%7C%20Gemini-F05032?style=flat-square" alt="Inference" />
-  <img src="https://img.shields.io/badge/Tests-283%20Passed-brightgreen?style=flat-square" alt="Tests" />
+  <img src="https://img.shields.io/badge/Tests-296%20Passed-brightgreen?style=flat-square" alt="Tests" />
   <img src="https://img.shields.io/badge/Platform-Telegram-0088cc?style=flat-square&logo=telegram" alt="Telegram" />
   <img src="https://img.shields.io/badge/License-ISC-green?style=flat-square" alt="License" />
 </p>
@@ -136,8 +136,8 @@ npm test
 ```
 
 ```text
-Test Files  9 passed (9)
-Tests       283 passed (283)
+Test Files  10 passed (10)
+Tests       296 passed (296)
 Duration    ~350ms
 ```
 

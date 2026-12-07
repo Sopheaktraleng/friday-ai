@@ -116,6 +116,7 @@ describe("API Authentication Handler", () => {
                                 return null;
                             }),
                             all: vi.fn().mockImplementation(async () => {
+                                if (query.includes("FROM user_settings")) return { results: [{ monthly_budget: 500000 }] };
                                 if (query.includes("GROUP BY date")) return { results: [{ date: "2026-11-04", total: 10000 }] };
                                 if (query.includes("LIMIT 10")) return { results: [{ id: 1, amount: 2.5, category: "Coffee" }] };
                                 return { results: [] };

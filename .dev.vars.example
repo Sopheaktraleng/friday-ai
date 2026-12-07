@@ -6,5 +6,4 @@ WORKER_URL=https://cashflow-bot.your-subdomain.workers.dev
 GROQ_API_KEY=your-groq-api-key-optional
 OPENROUTER_API_KEY=your-openrouter-api-key-optional
 TAVILY_API_KEY=your-tavily-api-key-optional
-
-
+ENVIRONMENT=development

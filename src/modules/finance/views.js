@@ -1,4 +1,4 @@
-import { isUserAuthorized } from "../../config/constants.js";
+import { isUserAuthorizedAsync } from "../../config/constants.js";
 import { getExchangeRateSync } from "../../services/exchange_rate.js";
 import { today, monthLabel, dateDaysAgo, formatCambodiaDateTime, formatTimeFromCreatedAt } from "../../utils/time.js";
 import { formatAmount, formatMoney, capitalize, getCategoryIcon, generateTextProgressBar, cleanMd } from "../../utils/format.js";
@@ -794,7 +794,7 @@ export async function sendWeeklyScheduledReports(env) {
     if (results && results.length > 0) {
         for (const row of results) {
             try {
-                if (!isUserAuthorized(row.user_id, env)) continue;
+                if (!(await isUserAuthorizedAsync(env.DB, row.user_id, env))) continue;
 
                 const canSend = await claimDailyBroadcast(env.DB, row.user_id, "weekly_report", todayStr);
                 if (!canSend) continue;

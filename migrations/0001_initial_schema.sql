@@ -1,6 +1,10 @@
 -- ============================================================================
 -- F.R.I.D.A.Y. DATABASE SCHEMA (Cloudflare D1 / SQLite)
 -- Production Clean DB Architecture with Domain Constraints & Optimized Indexes
+--
+-- Baseline migration. Every statement is idempotent (IF NOT EXISTS / OR IGNORE), so it is
+-- safe to apply to the existing production database. Schema changes from now on go in new
+-- numbered files (`npm run db:migration:new -- <name>`), applied with `npm run db:migrate:remote`.
 -- ============================================================================
 
 -- 1. ACCESS CONTROL & USER PERMISSIONS

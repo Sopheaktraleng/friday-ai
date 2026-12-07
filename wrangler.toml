@@ -4,14 +4,19 @@ compatibility_date = "2026-06-17"
 
 [vars]
 ALLOWED_USER_IDS = "849550186"
+ENVIRONMENT = "production" # overridden to "development" in .dev.vars for `wrangler dev`
 
 [[d1_databases]]
 binding = "DB"
 database_name = "cashflow_bot"
 database_id = "7419dbb1-5978-4d6d-b471-4546ea9bd0d6"
+migrations_dir = "migrations"
 
 [triggers]
 crons = ["* * * * *"] # 1-min checks for reminders and 8:00 AM ICT Good Morning greeting
 
 [ai]
 binding = "AI"
+
+[observability]
+enabled = true

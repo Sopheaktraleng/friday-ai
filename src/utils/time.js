@@ -14,6 +14,17 @@ export function monthPrefix() {
     return today().slice(0, 7);
 }
 
+/**
+ * Returns [start, end) date bounds for a "YYYY-MM" month, e.g. ["2026-12-01", "2027-01-01"].
+ * Use as `date >= ? AND date < ?`: unlike `date LIKE 'YYYY-MM%'`, a range can use the date index.
+ */
+export function monthRange(prefix = monthPrefix()) {
+    const [y, m] = prefix.split("-").map(Number);
+    const nextY = m === 12 ? y + 1 : y;
+    const nextM = m === 12 ? 1 : m + 1;
+    return [`${prefix}-01`, `${nextY}-${String(nextM).padStart(2, "0")}-01`];
+}
+
 export function monthLabel() {
     return new Intl.DateTimeFormat("en-US", {
         timeZone: TIME_ZONE,

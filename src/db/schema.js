@@ -1,4 +1,6 @@
-// Production D1 tables are pre-migrated via schema.sql; default to true to eliminate DDL schema locks on hot requests
+import { OWNER_USER_ID } from "../config/constants.js";
+
+// Production D1 tables are created by migrations/ (wrangler d1 migrations apply); default to true to eliminate DDL schema locks on hot requests
 let tablesEnsured = true;
 
 const TABLE_SCHEMAS = [
@@ -189,8 +191,8 @@ export async function ensureTables(db) {
         try {
             await db.prepare(`
                 INSERT OR IGNORE INTO authorized_users (user_id, first_name, role, status, approved_by)
-                VALUES ('849550186', 'Boss', 'owner', 'active', 'system')
-            `).run();
+                VALUES (?, 'Boss', 'owner', 'active', 'system')
+            `).bind(OWNER_USER_ID).run();
         } catch (e) {}
 
         try {

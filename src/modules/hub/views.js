@@ -1,7 +1,7 @@
 import { TIME_ZONE, isOwner, OWNER_USER_ID, hasUserPermission, formatUserPermissionsSummary, DEFAULT_GUEST_PERMISSIONS } from "../../config/constants.js";
 import { ensureTables } from "../../db/schema.js";
 import { getDisplayCurrency, getFinancialSummary, getUserVoiceMode, getUserBriefingMode, getUserSettings, listAuthorizedUsers, getAuthorizedUser } from "../../db/queries.js";
-import { monthPrefix, monthLabel } from "../../utils/time.js";
+import { monthPrefix, monthRange, monthLabel } from "../../utils/time.js";
 import { formatAmount, cleanMd } from "../../utils/format.js";
 import { safeEditOrSendMessage } from "../../services/telegram.js";
 
@@ -36,7 +36,7 @@ export async function sendMainHub(env, chatId, userId, from, origin, messageId =
         getDisplayCurrency(env.DB, userId),
         hasFinance ? getFinancialSummary(env.DB, userId, "today") : Promise.resolve(null),
         hasFinance ? getFinancialSummary(env.DB, userId, "all") : Promise.resolve(null),
-        (hasTasks && env.DB?.prepare) ? env.DB.prepare("SELECT COUNT(*) as count FROM work_logs WHERE user_id = ? AND date LIKE ?").bind(userId, `${monthStr}%`).first() : Promise.resolve(null),
+        (hasTasks && env.DB?.prepare) ? env.DB.prepare("SELECT COUNT(*) as count FROM work_logs WHERE user_id = ? AND date >= ? AND date < ?").bind(userId, ...monthRange(monthStr)).first() : Promise.resolve(null),
         (hasReminders && env.DB?.prepare) ? env.DB.prepare("SELECT id, title, reminder_time, is_active FROM reminders WHERE user_id = ? ORDER BY id ASC").bind(userId).all() : Promise.resolve(null)
     ]);
 

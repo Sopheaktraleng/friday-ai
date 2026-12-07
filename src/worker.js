@@ -1,7 +1,8 @@
 import dashboardHtml from "./dashboard_html.js";
 import { json } from "./utils/format.js";
 import { timingSafeEqual } from "./utils/crypto.js";
-import { wasUpdateProcessed, cleanupExpiredDatabaseRecords } from "./db/queries.js";
+import { wasUpdateProcessed, cleanupExpiredDatabaseRecords, claimDailyBroadcast } from "./db/queries.js";
+import { today } from "./utils/time.js";
 import { handleApiRequest } from "./handlers/api.js";
 import { handleMessage } from "./handlers/message.js";
 import { handleCallback } from "./handlers/callback.js";
@@ -11,6 +12,18 @@ import { sendDailyScheduledBriefings } from "./modules/copilot/briefing.js";
 import { sendMessage, answerCallback, syncBotCommands } from "./services/telegram.js";
 import { isUserAuthorizedAsync } from "./config/constants.js";
 import { getExchangeRate, syncExchangeRate } from "./services/exchange_rate.js";
+
+let dashboardEtag = null;
+
+/** Content hash of the bundled dashboard HTML, computed once per isolate. */
+async function getDashboardEtag() {
+    if (!dashboardEtag) {
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(dashboardHtml));
+        const hex = Array.from(new Uint8Array(digest).slice(0, 12), b => b.toString(16).padStart(2, "0")).join("");
+        dashboardEtag = `"${hex}"`;
+    }
+    return dashboardEtag;
+}
 
 /**
  * Safely processes Telegram updates with idempotency check against duplicate deliveries.
@@ -103,9 +116,18 @@ export default {
 
         if (request.method === "GET" || request.method === "HEAD") {
             if (url.pathname === "/dashboard") {
-                return new Response(request.method === "HEAD" ? null : dashboardHtml, {
-                    headers: { "Content-Type": "text/html; charset=utf-8" },
-                });
+                // ETag + no-cache: browsers revalidate each visit (so deploys show up at once)
+                // but get a body-less 304 when the page hasn't changed.
+                const etag = await getDashboardEtag();
+                const headers = {
+                    "Content-Type": "text/html; charset=utf-8",
+                    "Cache-Control": "no-cache",
+                    "ETag": etag,
+                };
+                if (request.headers.get("If-None-Match") === etag) {
+                    return new Response(null, { status: 304, headers });
+                }
+                return new Response(request.method === "HEAD" ? null : dashboardHtml, { headers });
             }
         }
 
@@ -186,21 +208,24 @@ export default {
             const isDedicatedBriefing = event.cron === "0 1 * * *";
             const isGeneralMinuteCron = event.cron === "* * * * *" || !event.cron;
 
-            // Daily at 01:00 UTC (8:00 AM ICT) - Morning Greeting, Weekly Report & Database Hygiene
-            const isBriefingSlot = isDedicatedBriefing || (isGeneralMinuteCron && utcHours === 1 && utcMinutes === 0);
-            if (isBriefingSlot) {
-                // Daily NBC official exchange rate auto-sync (non-blocking)
-                await syncExchangeRate(env).catch(e => console.error("Exchange rate sync failed:", e));
+            // Daily at 01:00 UTC (8:00 AM ICT) - Morning Greeting, Weekly Report & Database Hygiene.
+            // Accept a 15-minute window so a skipped or late cron tick doesn't drop the day's jobs;
+            // a once-per-day claim in daily_broadcast_logs keeps the jobs from running twice.
+            const isBriefingWindow = isDedicatedBriefing || (isGeneralMinuteCron && utcHours === 1 && utcMinutes < 15);
+            if (isBriefingWindow && env.DB) {
+                const claimed = await claimDailyBroadcast(env.DB, "system", "daily_jobs", today());
+                if (claimed) {
+                    // Daily NBC official exchange rate auto-sync
+                    await syncExchangeRate(env).catch(e => console.error("Exchange rate sync failed:", e));
 
-                await sendDailyScheduledBriefings(env);
+                    await sendDailyScheduledBriefings(env);
 
-                // Monday Weekly Spending Report
-                if (now.getUTCDay() === 1) {
-                    await sendWeeklyScheduledReports(env);
-                }
+                    // Monday Weekly Spending Report
+                    if (now.getUTCDay() === 1) {
+                        await sendWeeklyScheduledReports(env);
+                    }
 
-                // Daily automated database hygiene & TTL pruning
-                if (env.DB) {
+                    // Daily automated database hygiene & TTL pruning
                     await cleanupExpiredDatabaseRecords(env.DB).catch(() => {});
                 }
             }
