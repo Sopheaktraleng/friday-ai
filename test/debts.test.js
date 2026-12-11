@@ -210,7 +210,7 @@ describe("IOU & Lending Tracker (/lend & /debts)", () => {
             const buttons = payload.reply_markup.inline_keyboard.flat();
             expect(buttons.some(b => b.callback_data === "settle_debt:202")).toBe(true);
             expect(buttons.some(b => b.callback_data === "del_debt:202")).toBe(true);
-            expect(buttons.some(b => b.callback_data === "view_debts")).toBe(true);
+            expect(buttons.some(b => b.callback_data === "view_debts")).toBe(false); // navigation-only
 
             // Verifies cashflow outflow is logged in expenses table
             expect(mockDb.prepare).toHaveBeenCalledWith(expect.stringContaining("INSERT INTO expenses"));

@@ -29,24 +29,7 @@ export async function sendFinanceHub(env, chatId, userId, messageId = null) {
         `_📸 Snap any ABA / KHQR receipt or type: \`5 coffee\` or \`+500 salary\`_`
     ].join("\n");
 
-    await safeEditOrSendMessage(env, chatId, messageId, text, {
-        parse_mode: "Markdown",
-        reply_markup: {
-            inline_keyboard: [
-                [
-                    { text: "📋 Today's Ledger", callback_data: "view_transactions" },
-                    { text: "📊 Month Insights", callback_data: "summary_month" }
-                ],
-                [
-                    { text: "🤝 Debts", callback_data: "view_debts" },
-                    { text: "📜 All History", callback_data: "view_history" }
-                ],
-                [
-                    { text: "‹ Main Hub", callback_data: "hub" }
-                ]
-            ]
-        }
-    });
+    await safeEditOrSendMessage(env, chatId, messageId, text, { parse_mode: "Markdown" });
 }
 
 export async function sendCategoryPicker(env, chatId, type = "expense", messageId = null, userId = null) {
@@ -208,19 +191,10 @@ export async function sendTransactionReceipt(env, chatId, userId, type, amount, 
     }
 
     const isIncome = type === "income";
-    const sign = isIncome ? "+" : "-";
     const symbol = currency === "USD" ? "$" : "";
     const suffix = currency === "KHR" ? " ៛" : "";
     const formatted = formatMoney(amount);
-    const mainAmt = `${sign}${symbol}${formatted}${suffix}`;
-    
     const exchangeRate = getExchangeRateSync();
-    let altAmt = "";
-    if (currency === "USD") {
-        altAmt = ` (~${formatMoney(amount * exchangeRate)} ៛)`;
-    } else {
-        altAmt = ` (~$${formatMoney(amount / exchangeRate)})`;
-    }
 
     const icon = getCategoryIcon(category, type);
     const cambodiaTime = formatCambodiaDateTime(extra.customDate || null);
@@ -241,57 +215,26 @@ export async function sendTransactionReceipt(env, chatId, userId, type, amount, 
         ? await getBudgetStatus(env.DB, userId, { displayCurrency, monthlyBudget: userSettings.monthly_budget })
         : null;
 
-    const header = isIncome ? "＋ *Income Recorded*" : "－ *Expense Recorded*";
-    const lines = [
-        header,
-        ``,
-        `● *Amount:*      \`${mainAmt}\`${altAmt}`,
-        `● *Category:*    ${icon} *${capitalize(category)}*`,
-        extra.merchant ? `● *Merchant:*    🏪 *${cleanMd(extra.merchant)}*` : null,
-        extra.note ? `● *Note:*        📝 _${cleanMd(extra.note)}_` : null,
-        `● *Date & Time:* 📅 \`${cambodiaTime.full} ICT\``,
-        `● *Spent Today:* \`${todaySpentStr}\``
-    ].filter(Boolean);
+    // One plain sentence, no buttons: Friday is a chat assistant ("undo" reverts the entry)
+    const amountStr = `*${symbol}${formatted}${suffix}*`;
+    const what = [
+        capitalize(category),
+        extra.merchant ? `at ${cleanMd(extra.merchant)}` : null,
+        extra.note ? `(${cleanMd(extra.note)})` : null
+    ].filter(Boolean).join(" ");
+    const when = extra.customDate && String(extra.customDate).slice(0, 10) !== today() ? ` on ${cambodiaTime.date}` : "";
 
-    if (budgetStatus) {
-        lines.push(``);
-        if (budgetStatus.isOver) {
-            const overAmt = formatAmount(budgetStatus.spentKhr - budgetStatus.budgetKhr, displayCurrency);
-            lines.push(`🚨 *Over Budget:* \`${budgetStatus.bar}\` *${budgetStatus.percent}%*`);
-            lines.push(`   └ Over by *${overAmt}* (Limit: ${budgetStatus.budgetStr})`);
-        } else if (budgetStatus.percent >= 80) {
-            lines.push(`⚠️ *Budget Warning (80%+):* \`${budgetStatus.bar}\` *${budgetStatus.percent}%*`);
-            lines.push(`   └ [${budgetStatus.spentStr} / ${budgetStatus.budgetStr}] • \`${budgetStatus.safeDailyStr}/day\` safe for ${budgetStatus.daysRemaining}d`);
-        } else {
-            lines.push(`📊 *Monthly Budget:* \`${budgetStatus.bar}\` *${budgetStatus.percent}%*`);
-            lines.push(`   └ [${budgetStatus.spentStr} / ${budgetStatus.budgetStr}] • \`${budgetStatus.safeDailyStr}/day\` safe`);
-        }
+    let text = isIncome
+        ? `${icon} Got ${amountStr} from ${what}${when}.`
+        : `${icon} Logged ${amountStr} for ${what}${when}. Spent today: *${todaySpentStr}*.`;
+
+    if (budgetStatus?.isOver) {
+        text += ` 🚨 You're over this month's budget by *${formatAmount(budgetStatus.spentKhr - budgetStatus.budgetKhr, displayCurrency)}*.`;
+    } else if (budgetStatus && budgetStatus.percent >= 80) {
+        text += ` ⚠️ *${budgetStatus.percent}%* of your monthly budget is used.`;
     }
 
-    const addAnotherCb = isIncome ? "add_income" : "add_expense";
-    const addAnotherText = isIncome ? "＋ Add More" : "＋ Add Another";
-
-    const inlineKeyboard = [
-        [
-            { text: addAnotherText, callback_data: addAnotherCb },
-            { text: "📜 Today's Ledger", callback_data: "view_transactions" }
-        ]
-    ];
-
-    const actionRow = [];
-    if (extra.txId) {
-        actionRow.push({ text: "❌ Undo", callback_data: `undo_tx:${extra.txId}` });
-    }
-    actionRow.push({ text: "💳 Finance", callback_data: "finance_hub" });
-    inlineKeyboard.push(actionRow);
-    inlineKeyboard.push([{ text: "🏠 Main Hub", callback_data: "hub" }]);
-
-    await safeEditOrSendMessage(env, chatId, messageId, lines.join("\n"), {
-        parse_mode: "Markdown",
-        reply_markup: {
-            inline_keyboard: inlineKeyboard
-        }
-    });
+    await safeEditOrSendMessage(env, chatId, messageId, text, { parse_mode: "Markdown" });
 }
 
 export async function sendTransactions(env, chatId, userId, messageId = null) {

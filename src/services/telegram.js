@@ -1,6 +1,27 @@
 import { isOwner, hasUserPermission } from "../config/constants.js";
 
+// Friday is a chat-first assistant: buttons that only open another screen are dropped everywhere.
+// Buttons that do something (confirm, settle, snooze, toggle, page through a list) are kept.
+export const NAVIGATION_CALLBACKS = new Set([
+    "hub", "finance_hub", "settings", "help", "copilot_help", "budget_help", "manage_users", "clear_data",
+    "view_transactions", "transactions_today", "view_history", "view_debts", "view_rate", "view_memories",
+    "summary_today", "summary_month", "tasks_today", "tasks_month_stats", "work_today", "work_log_prompt",
+    "reminders", "remind_prompt_add", "remind_focus", "add_expense", "add_income",
+    "work_standup_polish" // never had a handler
+]);
+
+export function withoutNavigationButtons(payload) {
+    const rows = payload?.reply_markup?.inline_keyboard;
+    if (!Array.isArray(rows)) return payload;
+    const kept = rows
+        .map(row => row.filter(button => !NAVIGATION_CALLBACKS.has(button.callback_data)))
+        .filter(row => row.length > 0);
+    const { reply_markup, ...rest } = payload;
+    return kept.length > 0 ? { ...rest, reply_markup: { ...reply_markup, inline_keyboard: kept } } : rest;
+}
+
 export async function telegram(env, method, payload) {
+    payload = withoutNavigationButtons(payload);
     const response = await fetch(
         `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`,
         {
@@ -109,6 +130,7 @@ export async function sendTelegramDocument(env, chatId, file, caption = "") {
 }
 
 export async function sendTelegramVoice(env, chatId, audioBuffer, caption = "", extra = {}) {
+    extra = withoutNavigationButtons(extra);
     const formData = new FormData();
     formData.append("chat_id", chatId);
     const blob = new Blob([audioBuffer], { type: "audio/mpeg" });
@@ -173,43 +195,14 @@ export async function sendChatAction(env, chatId, action = "typing") {
  * Generates the appropriate Telegram Bot Command list according to enabled feature permissions.
  */
 export function getUserCommandList(permissions, isBoss = false) {
-    const hasPerm = (feat) => isBoss || hasUserPermission(feat, permissions, isBoss);
-
-    const commands = [
-        { command: "hub", description: "🏠 Open Command Center" }
-    ];
-
-    if (isBoss) {
-        commands.push({ command: "users", description: "👥 Manage Guests & Approvals" });
-    }
-
-    if (hasPerm("ai_dialog")) {
+    // Chat-first: just talk to Friday. Every other slash command still works when typed, it's only hidden.
+    const commands = [{ command: "start", description: "👋 Start / what Friday can do" }];
+    if (isBoss || hasUserPermission("ai_dialog", permissions, isBoss)) {
         commands.push(
-            { command: "think", description: "🧠 Deep Reasoning & Strategy" },
-            { command: "search", description: "🌐 Live Google Search Grounding" }
+            { command: "think", description: "🧠 Think deeply about a question" },
+            { command: "reset", description: "🔄 Start a fresh conversation" }
         );
     }
-
-    if (hasPerm("finance")) {
-        commands.push(
-            { command: "today", description: "📊 Today Expenses & Balance" },
-            { command: "summary", description: "💳 Monthly Spending Summary" }
-        );
-    }
-
-    if (hasPerm("tasks")) {
-        commands.push({ command: "tasks", description: "📋 Today Completed Tasks" });
-    }
-
-    if (hasPerm("ai_dialog")) {
-        commands.push({ command: "voice", description: "🎙️ Voice Modes & Settings" });
-    }
-
-    commands.push(
-        { command: "settings", description: "⚙️ Currency & Budget Settings" },
-        { command: "help", description: "💡 Quick Guide & Shortcuts" }
-    );
-
     return commands;
 }
 

@@ -50,8 +50,8 @@ describe("Receipt Flow, Single-Card Confirmation & Query Optimization", () => {
         });
     });
 
-    describe("2. Clean Receipt Layout with Undo Action", () => {
-        it("should include [❌ Undo] button without clutter when txId is provided", async () => {
+    describe("2. Chat-style logging reply", () => {
+        it("replies with one sentence and no buttons (say 'undo' to revert)", async () => {
             const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
                 Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }))
             );
@@ -80,18 +80,8 @@ describe("Receipt Flow, Single-Card Confirmation & Query Optimization", () => {
 
             expect(fetchSpy).toHaveBeenCalled();
             const payload = JSON.parse(fetchSpy.mock.calls[0][1].body);
-            expect(payload.text).toContain("Expense Recorded");
-            expect(payload.text).toContain("$5");
-
-            const keyboard = payload.reply_markup.inline_keyboard;
-            const buttons = keyboard.flat();
-
-            const catBtn = buttons.find(b => b.text.includes("Category"));
-            expect(catBtn).toBeUndefined(); // Category button cleanly removed
-
-            const undoBtn = buttons.find(b => b.text.includes("Undo"));
-            expect(undoBtn).toBeDefined();
-            expect(undoBtn.callback_data).toBe("undo_tx:777");
+            expect(payload.text).toBe("💸 Logged *$5* for Other at Corner Store. Spent today: *$1*.");
+            expect(payload.reply_markup).toBeUndefined();
         });
     });
 
@@ -145,7 +135,7 @@ describe("Receipt Flow, Single-Card Confirmation & Query Optimization", () => {
             const receiptEdit = fetchSpy.mock.calls.find(c => {
                 if (typeof c[0] !== "string" || !c[0].includes("editMessageText")) return false;
                 const body = JSON.parse(c[1]?.body || "{}");
-                return body.text && body.text.includes("Expense Recorded") && body.text.includes("$4.5");
+                return body.text && body.text.includes("Logged") && body.text.includes("$4.5");
             });
             expect(receiptEdit).toBeDefined();
 
@@ -192,7 +182,7 @@ describe("Receipt Flow, Single-Card Confirmation & Query Optimization", () => {
             expect(buttons.some(t => t.includes("Export CSV"))).toBe(false); // CSV export removed from Settings
         });
 
-        it("sendExchangeRateCard (/rate) should be the sole home for exchange rate and link to Finance Hub", async () => {
+        it("sendExchangeRateCard (/rate) should be the sole home for exchange rate, without navigation buttons", async () => {
             setExchangeRateInMemory(4088, "NBC Official");
 
             const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
@@ -214,7 +204,7 @@ describe("Receipt Flow, Single-Card Confirmation & Query Optimization", () => {
             expect(payload.text).toContain("1 USD = 4,088 KHR");
 
             const buttons = payload.reply_markup.inline_keyboard.flat();
-            expect(buttons.some(b => b.callback_data === "finance_hub")).toBe(true);
+            expect(buttons.some(b => b.callback_data === "finance_hub")).toBe(false);
             expect(buttons.some(b => b.callback_data === "settings")).toBe(false);
         });
     });

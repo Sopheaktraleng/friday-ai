@@ -76,9 +76,9 @@ describe("Bot Improvements & Stability", () => {
 
             // Verify clean buttons exist with less clutter: Quick Timers & Focus Sprint
             const buttonTexts = payload.reply_markup.inline_keyboard.flat().map(b => b.text);
-            expect(buttonTexts).toContain("⏱️ Quick Timers");
-            expect(buttonTexts).toContain("🎯 Focus Sprint");
-            expect(buttonTexts).toContain("🏠 Main Hub");
+            expect(buttonTexts).not.toContain("⏱️ Quick Timers");
+            expect(buttonTexts).not.toContain("🎯 Focus Sprint");
+            expect(buttonTexts).not.toContain("🏠 Main Hub");
             expect(buttonTexts.some(t => t.includes("Team sync"))).toBe(true);
             expect(buttonTexts.some(t => t.includes("Standup"))).toBe(false);
 
@@ -101,7 +101,7 @@ describe("Bot Improvements & Stability", () => {
             expect(buttonTexts).toContain("🍅 25m Focus");
             expect(buttonTexts).toContain("⚡ 50m Deep Work");
             expect(buttonTexts).toContain("☕ 10m Break");
-            expect(buttonTexts).toContain("‹ Back to Reminders");
+            expect(buttonTexts).not.toContain("‹ Back to Reminders");
 
             fetchSpy.mockRestore();
         });
@@ -123,7 +123,7 @@ describe("Bot Improvements & Stability", () => {
             expect(buttonTexts).toContain("⏱️ 30 Mins");
             expect(buttonTexts).toContain("⏱️ 1 Hour");
             expect(buttonTexts).toContain("⏱️ 2 Hours");
-            expect(buttonTexts).toContain("‹ Back to Reminders");
+            expect(buttonTexts).not.toContain("‹ Back to Reminders");
 
             fetchSpy.mockRestore();
         });
@@ -227,15 +227,15 @@ describe("Bot Improvements & Stability", () => {
             expect(payload.text).toContain("System Settings");
 
             const keyboard = payload.reply_markup.inline_keyboard;
-            expect(keyboard.length).toBe(4);
+            expect(keyboard.length).toBe(2); // Set Budget and Reset Data were navigation-only (chat handles both)
 
             const buttonTexts = keyboard.flat().map(b => b.text);
             expect(buttonTexts).toContain("💱 Currency: USD");
             expect(buttonTexts).toContain("🎙️ Voice: OFF");
             expect(buttonTexts).toContain("🌅 Briefing: ON");
-            expect(buttonTexts).toContain("🎯 Set Budget");
-            expect(buttonTexts).toContain("🗑️ Reset Data");
-            expect(buttonTexts).toContain("🏠 Main Hub");
+            expect(buttonTexts).not.toContain("🎯 Set Budget");
+            expect(buttonTexts).not.toContain("🗑️ Reset Data");
+            expect(buttonTexts).not.toContain("🏠 Main Hub");
             expect(buttonTexts.some(t => t.includes("Export CSV"))).toBe(false);
             expect(buttonTexts.some(t => t.includes("Manage Users"))).toBe(false);
 
@@ -392,8 +392,8 @@ describe("Bot Improvements & Stability", () => {
             const buttonTexts = payload.reply_markup.inline_keyboard.flat().map(b => b.text);
             expect(buttonTexts).toContain("🗑️ Delete Last Task");
             expect(buttonTexts).toContain("📜 History");
-            expect(buttonTexts).toContain("📊 Month Stats");
-            expect(buttonTexts).toContain("🏠 Main Hub");
+            expect(buttonTexts).not.toContain("📊 Month Stats");
+            expect(buttonTexts).not.toContain("🏠 Main Hub");
             expect(buttonTexts).not.toContain("Daily Standup");
 
             fetchSpy.mockRestore();
@@ -433,9 +433,9 @@ describe("Bot Improvements & Stability", () => {
 
             const buttonTexts = payload.reply_markup.inline_keyboard.flat().map(b => b.text);
             expect(buttonTexts).toContain("Older ›");
-            expect(buttonTexts).toContain("📋 Today's Tasks");
-            expect(buttonTexts).toContain("📊 Month Stats");
-            expect(buttonTexts).toContain("🏠 Main Hub");
+            expect(buttonTexts).not.toContain("📋 Today's Tasks");
+            expect(buttonTexts).not.toContain("📊 Month Stats");
+            expect(buttonTexts).not.toContain("🏠 Main Hub");
 
             fetchSpy.mockRestore();
         });
@@ -479,9 +479,9 @@ describe("Bot Improvements & Stability", () => {
             expect(payload.text).toContain("Bugfix:");
 
             const buttonTexts = payload.reply_markup.inline_keyboard.flat().map(b => b.text);
-            expect(buttonTexts).toContain("📋 Today's Tasks");
+            expect(buttonTexts).not.toContain("📋 Today's Tasks");
             expect(buttonTexts).toContain("📜 History");
-            expect(buttonTexts).toContain("🏠 Main Hub");
+            expect(buttonTexts).not.toContain("🏠 Main Hub");
 
             fetchSpy.mockRestore();
         });
@@ -1518,27 +1518,10 @@ describe("Bot Improvements & Stability", () => {
             });
             expect(hubCall).toBeDefined();
 
+            // Chat-first: the hub is a greeting with status, no buttons
             const payload = JSON.parse(hubCall[1].body);
-            const keyboard = payload.reply_markup?.inline_keyboard;
-            expect(keyboard).toBeDefined();
-
-            // Flat check: NO daily_briefing button anywhere
-            const allButtons = keyboard.flat();
-            const dailyBriefingBtn = allButtons.find(b => b.callback_data === "daily_briefing");
-            expect(dailyBriefingBtn).toBeUndefined();
-
-            // Row 1 should be core hubs (Finance & Tasks)
-            expect(keyboard[0][0].callback_data).toBe("finance_hub");
-            expect(keyboard[0][1].callback_data).toBe("tasks_today");
-
-            // Row 2 should be Reminders & Help
-            expect(keyboard[1][0].callback_data).toBe("reminders");
-            expect(keyboard[1][1].callback_data).toBe("help");
-
-            // Row 3 for owner should be Settings & User Access
-            expect(keyboard[2][0].callback_data).toBe("settings");
-            expect(keyboard[2][1].callback_data).toBe("manage_users");
-            expect(keyboard[2][1].text).toBe("👥 User Access");
+            expect(payload.reply_markup).toBeUndefined();
+            expect(payload.text).toContain("Just talk to me");
 
             fetchSpy.mockRestore();
         });
@@ -1574,25 +1557,9 @@ describe("Bot Improvements & Stability", () => {
             });
             expect(hubCall).toBeDefined();
 
+            // Chat-first: the finance overview is text only
             const payload = JSON.parse(hubCall[1].body);
-            const keyboard = payload.reply_markup?.inline_keyboard;
-            expect(keyboard).toBeDefined();
-
-            // Flat check: NO add_expense or add_income buttons
-            const allButtons = keyboard.flat();
-            expect(allButtons.find(b => b.callback_data === "add_expense")).toBeUndefined();
-            expect(allButtons.find(b => b.callback_data === "add_income")).toBeUndefined();
-
-            // Row 1: Today's Ledger & Monthly Insights
-            expect(keyboard[0][0].callback_data).toBe("view_transactions");
-            expect(keyboard[0][1].callback_data).toBe("summary_month");
-
-            // Row 2: Debts & All History (clean 2x2 grid)
-            expect(keyboard[1][0].callback_data).toBe("view_debts");
-            expect(keyboard[1][1].callback_data).toBe("view_history");
-
-            // Row 3: Back to Main Hub
-            expect(keyboard[2][0].callback_data).toBe("hub");
+            expect(payload.reply_markup).toBeUndefined();
 
             fetchSpy.mockRestore();
         });
@@ -1648,10 +1615,10 @@ describe("Bot Improvements & Stability", () => {
             expect(expKeyboard[0][0].text).toContain("Brown Coffee");
             expect(expKeyboard[0][0].text).not.toContain("1-Tap");
 
-            // Navigation at bottom
-            const lastRow = expKeyboard[expKeyboard.length - 1];
-            expect(lastRow[0].callback_data).toBe("finance_hub");
-            expect(lastRow[1].callback_data).toBe("hub");
+            // No navigation buttons
+            const expCallbacks = expKeyboard.flat().map(b => b.callback_data);
+            expect(expCallbacks).not.toContain("finance_hub");
+            expect(expCallbacks).not.toContain("hub");
 
             // 2. Test Income Option 1 text
             await sendCategoryPicker(mockEnv, 849550186, "income", null, 849550186);
@@ -1715,7 +1682,7 @@ describe("Bot Improvements & Stability", () => {
             expect(fetchSpy).toHaveBeenCalled();
             const receiptCall = fetchSpy.mock.calls.find(c => {
                 const body = JSON.parse(c[1]?.body || "{}");
-                return body.text?.includes("Expense Recorded");
+                return body.text?.includes("Logged");
             });
             expect(receiptCall).toBeDefined();
 
@@ -1776,10 +1743,9 @@ describe("Bot Improvements & Stability", () => {
             const buttons = body.reply_markup.inline_keyboard.flat();
             expect(buttons.some(b => b.text === "🧾 + Expense")).toBe(false);
             expect(buttons.some(b => b.text === "💰 + Income")).toBe(false);
-            expect(buttons.some(b => b.text === "📊 Month Insights")).toBe(true);
-            expect(buttons.some(b => b.text === "📜 History")).toBe(true);
-            expect(buttons.some(b => b.text === "‹ Back to Finance")).toBe(true);
-            expect(buttons.some(b => b.text === "🏠 Main Hub")).toBe(true);
+            expect(buttons.some(b => b.text === "📊 Month Insights")).toBe(false);
+            expect(buttons.some(b => b.text === "‹ Back to Finance")).toBe(false);
+            expect(buttons.some(b => b.text === "🏠 Main Hub")).toBe(false);
             expect(buttons.some(b => b.text.includes("Undo"))).toBe(false);
 
             fetchSpy.mockRestore();
@@ -1907,8 +1873,8 @@ describe("Bot Improvements & Stability", () => {
             };
 
             const res = await syncBotCommands(mockEnv);
-            expect(res.guestCommandsCount).toBe(9);
-            expect(res.bossCommandsCount).toBe(10);
+            expect(res.guestCommandsCount).toBe(3);
+            expect(res.bossCommandsCount).toBe(3);
 
             expect(fetchSpy).toHaveBeenCalledTimes(3);
 
@@ -1917,8 +1883,7 @@ describe("Bot Improvements & Stability", () => {
             expect(call1Body.scope).toEqual({ type: "default" });
             const defaultCommands = call1Body.commands.map(c => c.command);
             expect(defaultCommands).not.toContain("users");
-            expect(defaultCommands).toContain("hub");
-            expect(defaultCommands).toContain("settings");
+            expect(defaultCommands).toEqual(["start", "think", "reset"]);
 
             // Call 2: all_private_chats scope
             const call2Body = JSON.parse(fetchSpy.mock.calls[1][1].body);
@@ -1930,7 +1895,7 @@ describe("Bot Improvements & Stability", () => {
             const call3Body = JSON.parse(fetchSpy.mock.calls[2][1].body);
             expect(call3Body.scope).toEqual({ type: "chat", chat_id: 849550186 });
             const bossCommands = call3Body.commands.map(c => c.command);
-            expect(bossCommands).toContain("users");
+            expect(bossCommands).not.toContain("users"); // still works when typed, just hidden
 
             fetchSpy.mockRestore();
         });
@@ -2061,7 +2026,7 @@ describe("Bot Improvements & Stability", () => {
             const expCall = fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1];
             const expBody = JSON.parse(expCall[1].body);
             expect(expBody.text).not.toContain("Feature Restricted");
-            expect(expBody.text).toContain("Expense Recorded");
+            expect(expBody.text).toContain("Logged *$5* for Coffee");
 
             fetchSpy.mockRestore();
         });
@@ -2146,30 +2111,10 @@ describe("Bot Improvements & Stability", () => {
         });
 
         it("getUserCommandList and syncUserBotCommands should dynamically scope command popups per user", async () => {
-            // 1. Finance-only guest command list
-            const financeCmds = getUserCommandList("finance", false);
-            const financeCmdNames = financeCmds.map(c => c.command);
-            expect(financeCmdNames).toEqual(["hub", "today", "summary", "settings", "help"]);
-            expect(financeCmdNames).not.toContain("tasks");
-            expect(financeCmdNames).not.toContain("search");
-            expect(financeCmdNames).not.toContain("briefing");
-            expect(financeCmdNames).not.toContain("voice");
-            expect(financeCmdNames).not.toContain("users");
-
-            // 2. Finance + Tasks guest command list
-            const ftCmds = getUserCommandList("finance,tasks", false);
-            const ftCmdNames = ftCmds.map(c => c.command);
-            expect(ftCmdNames).toContain("today");
-            expect(ftCmdNames).toContain("tasks");
-            expect(ftCmdNames).not.toContain("search");
-            expect(ftCmdNames).not.toContain("briefing");
-
-            // 3. Boss command list
-            const bossCmds = getUserCommandList("all", true);
-            const bossCmdNames = bossCmds.map(c => c.command);
-            expect(bossCmdNames).toContain("users");
-            expect(bossCmdNames).toContain("search");
-            expect(bossCmdNames).toContain("tasks");
+            // Chat-first: only start/think/reset are shown; other commands stay usable but hidden
+            expect(getUserCommandList("finance", false).map(c => c.command)).toEqual(["start"]);
+            expect(getUserCommandList("finance,ai_dialog", false).map(c => c.command)).toEqual(["start", "think", "reset"]);
+            expect(getUserCommandList("all", true).map(c => c.command)).toEqual(["start", "think", "reset"]);
 
             // 4. Test API delivery with syncUserBotCommands
             const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
@@ -2188,7 +2133,7 @@ describe("Bot Improvements & Stability", () => {
             const callBody = JSON.parse(fetchSpy.mock.calls[0][1].body);
             expect(callBody.scope).toEqual({ type: "chat", chat_id: 8250070483 });
             const deliveredCommands = callBody.commands.map(c => c.command);
-            expect(deliveredCommands).toEqual(["hub", "today", "summary", "settings", "help"]);
+            expect(deliveredCommands).toEqual(["start"]);
 
             fetchSpy.mockRestore();
         });
@@ -2253,10 +2198,7 @@ describe("Bot Improvements & Stability", () => {
             expect(payload.text).toContain("Work Done:");
             expect(payload.text).not.toContain("Alarms:");
 
-            const allButtons = payload.reply_markup.inline_keyboard.flat();
-            expect(allButtons.find(b => b.callback_data === "reminders")).toBeUndefined();
-            expect(allButtons.find(b => b.callback_data === "tasks_today")).toBeDefined();
-            expect(allButtons.find(b => b.callback_data === "finance_hub")).toBeDefined();
+            expect(payload.reply_markup).toBeUndefined();
 
             fetchSpy.mockRestore();
         });
@@ -2324,11 +2266,7 @@ describe("Bot Improvements & Stability", () => {
             expect(payload.text).not.toContain("Alarms:");
             expect(payload.text).not.toContain("Work Done:");
 
-            // Buttons: Only Finance Hub, Help & Guide, Settings (exactly like user's screenshot!)
-            const rows = payload.reply_markup.inline_keyboard;
-            expect(rows[0]).toEqual([{ text: "💳 Finance Hub", callback_data: "finance_hub" }]);
-            expect(rows[1]).toEqual([{ text: "💡 Help & Guide", callback_data: "help" }]);
-            expect(rows[2]).toEqual([{ text: "⚙️ Settings", callback_data: "settings" }]);
+            expect(payload.reply_markup).toBeUndefined();
 
             fetchSpy.mockRestore();
         });

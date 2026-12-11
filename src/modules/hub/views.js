@@ -97,43 +97,10 @@ export async function sendMainHub(env, chatId, userId, from, origin, messageId =
         textLines.push(``, ...metricLines);
     }
 
-    textLines.push(``, `_Standing by whenever you're ready._`);
+    textLines.push(``, `Just talk to me, e.g. _"5 coffee"_, _"remind me at 5pm to call mom"_ or _"how much did I spend this week?"_ You can also send a receipt photo or a voice note.`)
     const text = textLines.join("\n");
 
-    const hubButtons = [];
-    const row1 = [];
-    if (hasFinance) {
-        row1.push({ text: "💳 Finance Hub", callback_data: "finance_hub" });
-    }
-    if (hasTasks) {
-        row1.push({ text: "📋 Today's Tasks", callback_data: "tasks_today" });
-    }
-    if (row1.length > 0) hubButtons.push(row1);
-
-    const row2 = [];
-    if (hasReminders) {
-        row2.push({ text: "⏰ Reminders", callback_data: "reminders" });
-    }
-    row2.push({ text: "💡 Help & Guide", callback_data: "help" });
-    hubButtons.push(row2);
-
-    if (isUserOwner) {
-        hubButtons.push([
-            { text: "⚙️ Settings", callback_data: "settings" },
-            { text: "👥 User Access", callback_data: "manage_users" }
-        ]);
-    } else {
-        hubButtons.push([
-            { text: "⚙️ Settings", callback_data: "settings" }
-        ]);
-    }
-
-    await safeEditOrSendMessage(env, chatId, messageId, text, {
-        parse_mode: "Markdown",
-        reply_markup: {
-            inline_keyboard: hubButtons
-        }
-    });
+    await safeEditOrSendMessage(env, chatId, messageId, text, { parse_mode: "Markdown" });
 }
 
 export async function sendMainMenu(env, chatId, userId, from, origin, messageId = null) {
