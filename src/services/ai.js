@@ -543,7 +543,10 @@ export async function buildAiUserContext(db, userId, userQuery = null) {
                     `SELECT id, role, content FROM (SELECT id, role, content FROM chat_history WHERE user_id = ? ORDER BY id DESC LIMIT 18) ORDER BY id ASC`
                 ).bind(userId),
                 db.prepare(
-                    "SELECT id, fact, category FROM user_memories WHERE user_id = ? ORDER BY id DESC LIMIT 15"
+                    // Identity, rules and goals stay in the prompt even after many newer preferences pile up
+                    `SELECT id, fact, category FROM user_memories WHERE user_id = ?
+                     ORDER BY CASE category WHEN 'identity' THEN 0 WHEN 'rule' THEN 1 WHEN 'goal' THEN 2 WHEN 'work' THEN 3 ELSE 4 END, id DESC
+                     LIMIT 20`
                 ).bind(userId)
             ];
 
@@ -741,6 +744,10 @@ export function buildCopilotPrompt(userQuery, context) {
         memoryBlock = `\n<long_term_memory>\n=== WHAT FRIDAY KNOWS ABOUT ${isOwner ? "BOSS" : "USER"} (Long-term Personal Memory) ===\n${memLines}\n</long_term_memory>\n`;
     }
 
+    if (context?.conversationSummary) {
+        memoryBlock += `\n<earlier_conversation_summary>\n${context.conversationSummary}\n</earlier_conversation_summary>\n`;
+    }
+
     let ragBlock = "";
     if (context?.relevantHistory) {
         const rh = context.relevantHistory;
@@ -832,6 +839,7 @@ ${isThinking ? `   - DEEP REASONING & STRATEGIC ANALYSIS (ACTIVE via /think):
    - If ${userLabel} issues multi-intent commands (e.g. log an expense AND set a reminder AND remember a note), populate all items in the "actions" array simultaneously.
    - Mistake Corrections: If ${userLabel} states an entry was income not expense, undo the previous entry and log income.
    - Confirm all executed actions in 1 concise natural sentence.
+   - Automatic Memory: when ${userLabel} reveals a lasting personal fact (salary or pay day, fixed bills, family, job, manager, goals, habits, likes and dislikes, rules like "never remind me on Sundays"), add an "add_memory" action even if they did not say "remember". Write the fact as one short third-person sentence and set "category" to "identity", "work", "goal", "rule" or "preference". Skip passing moods, one-off events, and facts already in <long_term_memory>.
 
 4. Language:
    - If ${userLabel} speaks Khmer (ភាសាខ្មែរ), reply fluently and naturally in Khmer. Otherwise reply in English.
@@ -1285,7 +1293,8 @@ export async function callOpenAiCompatibleApi({
     temperature = 0.2,
     jsonMode = true,
     timeoutMs = 4500,
-    deadlineAt = null
+    deadlineAt = null,
+    tools = null
 }) {
     if (!apiKey || !Array.isArray(models) || models.length === 0) return null;
 
@@ -1300,7 +1309,11 @@ export async function callOpenAiCompatibleApi({
                 messages,
                 temperature
             };
-            if (jsonMode) {
+            if (tools) {
+                // JSON mode and tool calling don't mix on every provider; the prompt still asks for JSON
+                body.tools = tools;
+                body.tool_choice = "auto";
+            } else if (jsonMode) {
                 body.response_format = { type: "json_object" };
             }
 
@@ -1348,7 +1361,11 @@ export async function callOpenAiCompatibleApi({
             }
 
             const resJson = await resp.json();
-            const text = resJson?.choices?.[0]?.message?.content?.trim();
+            const message = resJson?.choices?.[0]?.message;
+            if (tools && Array.isArray(message?.tool_calls) && message.tool_calls.length > 0) {
+                return { toolCalls: message.tool_calls, model };
+            }
+            const text = message?.content?.trim();
             if (text) {
                 return { text, model };
             }
@@ -1360,6 +1377,63 @@ export async function callOpenAiCompatibleApi({
     return null;
 }
 
+const LOOKUP_TOOL_NAMES = ["query_ledger", "query_work_logs", "search_memories"];
+
+/** Gemini declares types in upper case ("OBJECT"); OpenAI-style APIs expect lower case. */
+function toOpenAiSchema(node) {
+    if (Array.isArray(node)) return node.map(toOpenAiSchema);
+    if (!node || typeof node !== "object") return node;
+    const out = {};
+    for (const [key, value] of Object.entries(node)) {
+        out[key] = key === "type" && typeof value === "string" ? value.toLowerCase() : toOpenAiSchema(value);
+    }
+    return out;
+}
+
+// Read-only lookups only: writes keep going through the JSON "actions" the handler confirms and executes.
+export const OPENAI_LOOKUP_TOOLS = FRIDAY_FUNCTION_DECLARATIONS
+    .filter(d => LOOKUP_TOOL_NAMES.includes(d.name))
+    .map(d => ({ type: "function", function: toOpenAiSchema(d) }));
+
+export async function runLookupToolCalls(toolCalls, context) {
+    const calls = (toolCalls || []).slice(0, 3).filter(c => LOOKUP_TOOL_NAMES.includes(c?.function?.name));
+    return Promise.all(calls.map(async (call) => {
+        let args = {};
+        try { args = JSON.parse(call.function.arguments || "{}"); } catch (e) {}
+        const result = await executeCopilotTool(context?.db, context?.userId, context?.chatId, call.function.name, args, context?.env);
+        return `${call.function.name}(${JSON.stringify(args)}) => ${JSON.stringify(result).slice(0, 4000)}`;
+    }));
+}
+
+/**
+ * OpenAI-compatible call that may first look things up in the user's ledger, work log or memories.
+ * No lookup needed: one request, as before. Lookup needed: a second request carrying the results.
+ */
+async function callOpenAiWithLookups(options, context, prompt, userQuery) {
+    const history = context?.chatHistory || [];
+    if (!context?.db || !context?.userId) {
+        return callOpenAiCompatibleApi({ ...options, messages: buildOpenAiMessages(history, userQuery, prompt) });
+    }
+
+    const lookupHint = "\nDATABASE LOOKUPS: when the answer needs transactions, totals, work logs or memories that are not in the context above (older dates, specific merchants or categories, exact sums), call the matching lookup tool before answering. Never guess figures.";
+    const first = await callOpenAiCompatibleApi({
+        ...options,
+        messages: buildOpenAiMessages(history, userQuery, prompt + lookupHint),
+        tools: OPENAI_LOOKUP_TOOLS
+    });
+    if (!first?.toolCalls) return first;
+
+    const results = await runLookupToolCalls(first.toolCalls, context);
+    const enrichedPrompt = results.length > 0
+        ? `${prompt}\n<database_lookup_results>\n${results.join("\n")}\n</database_lookup_results>\nAnswer from these exact database results. Amounts are stored in the currency shown on each row.`
+        : prompt;
+    return callOpenAiCompatibleApi({
+        ...options,
+        models: [first.model, ...options.models.filter(m => m !== first.model)],
+        messages: buildOpenAiMessages(history, userQuery, enrichedPrompt)
+    });
+}
+
 export async function askAiCopilot(env, userQuery, context) {
     const deadlineAt = Date.now() + (context?.isThinking === true ? COPILOT_THINKING_DEADLINE_MS : COPILOT_DEADLINE_MS);
     let liveWebContext = "";
@@ -1367,8 +1441,7 @@ export async function askAiCopilot(env, userQuery, context) {
         const contextualTarget = contextualizeQuery(userQuery, context?.chatHistory);
         const isSearchable = isRealTimeSearchQuery(userQuery) || 
                              isRealTimeSearchQuery(contextualTarget) || 
-                             /\b(host|hosting|hosted|summit|francophonie|olympics|world\s+cup|cop\d+|election|winner|president|prime\s+minister|which\s+country|when\s+is|where\s+is|2025|2026|2027)\b/i.test(contextualTarget) ||
-                             /[\u1780-\u17FF]/.test(userQuery);
+                             /\b(host|hosting|hosted|summit|francophonie|olympics|world\s+cup|cop\d+|election|winner|president|prime\s+minister|which\s+country|when\s+is|where\s+is|2025|2026|2027)\b/i.test(contextualTarget);
 
         const isInternalFinance = /\b(my\s+budget|my\s+expense|my\s+spending|how\s+much\s+did\s+i|can\s+i\s+afford|my\s+task|remind\s+me)\b/i.test(userQuery);
 
@@ -1403,17 +1476,15 @@ export async function askAiCopilot(env, userQuery, context) {
     if (isThinkingMode) {
         if (env?.GROQ_API_KEY) {
             try {
-                const groqThinkingMessages = buildOpenAiMessages(context?.chatHistory || [], userQuery, prompt);
-                const groqRes = await callOpenAiCompatibleApi({
+                const groqRes = await callOpenAiWithLookups({
                     apiKey: env.GROQ_API_KEY,
                     baseUrl: "https://api.groq.com/openai/v1",
                     models: [env?.GROQ_THINKING_MODEL, ...GROQ_THINKING_MODELS].filter(Boolean),
-                    messages: groqThinkingMessages,
                     temperature: 0.25,
                     jsonMode: true,
                     timeoutMs: 8000,
                     deadlineAt
-                });
+                }, context, prompt, userQuery);
 
                 if (groqRes && groqRes.text) {
                     const parsed = parseCopilotResponse(groqRes.text);
@@ -1461,19 +1532,18 @@ export async function askAiCopilot(env, userQuery, context) {
     }
 
     // Fast performance engine for routine chat, logging, and questions (~200ms)
-    if (!isThinkingMode && env?.GROQ_API_KEY) {
+    const tryGroqFast = async () => {
+        if (isThinkingMode || !env?.GROQ_API_KEY) return null;
         try {
-            const groqMessages = buildOpenAiMessages(context?.chatHistory || [], userQuery, prompt);
-            const groqRes = await callOpenAiCompatibleApi({
+            const groqRes = await callOpenAiWithLookups({
                 apiKey: env.GROQ_API_KEY,
                 baseUrl: "https://api.groq.com/openai/v1",
                 models: [env?.GROQ_MODEL, ...GROQ_MODELS].filter(Boolean),
-                messages: groqMessages,
                 temperature: 0.2,
                 jsonMode: true,
                 timeoutMs: 3500,
                 deadlineAt
-            });
+            }, context, prompt, userQuery);
 
             if (groqRes && groqRes.text) {
                 const parsed = parseCopilotResponse(groqRes.text);
@@ -1486,8 +1556,16 @@ export async function askAiCopilot(env, userQuery, context) {
                 }
             }
         } catch (groqErr) {
-            console.warn("Groq fast copilot error, cascading to Gemini:", groqErr.message);
+            console.warn("Groq fast copilot error:", groqErr.message);
         }
+        return null;
+    };
+
+    // Gemini handles Khmer better than the open models on Groq, so Khmer messages try it first
+    const preferGemini = !!env?.GEMINI_API_KEY && /[\u1780-\u17FF]/.test(userQuery);
+    if (!preferGemini) {
+        const groqResult = await tryGroqFast();
+        if (groqResult) return groqResult;
     }
 
     if (env.GEMINI_API_KEY) {
@@ -1724,6 +1802,11 @@ export async function askAiCopilot(env, userQuery, context) {
                 actions: []
             };
         }
+    }
+
+    if (preferGemini) {
+        const groqResult = await tryGroqFast();
+        if (groqResult) return groqResult;
     }
 
     // Workers AI has no abort signal: only start it if there is real time left
@@ -2266,10 +2349,7 @@ Provide a clean, elegant executive briefing addressing ${addressUser}. State fac
 export async function transcribeWithWorkersAI(env, arrayBuffer) {
     if (!env.AI) return null;
     try {
-        const input = {
-            audio: [...new Uint8Array(arrayBuffer)]
-        };
-        const res = await env.AI.run("@cf/openai/whisper", input);
+        const res = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: arrayBufferToBase64(arrayBuffer) });
         const text = res?.text?.trim();
         return text || null;
     } catch (err) {
@@ -2339,14 +2419,11 @@ Rules:
 }
 
 export async function transcribeAudioFile(env, arrayBuffer, mimeType = "audio/ogg") {
-    let text = await transcribeWithWorkersAI(env, arrayBuffer);
-
-    if (!text && env.GEMINI_API_KEY) {
-        const base64Audio = arrayBufferToBase64(arrayBuffer);
-        text = await transcribeWithGemini(env, base64Audio, mimeType);
+    let text = null;
+    if (env.GEMINI_API_KEY) {
+        text = await transcribeWithGemini(env, arrayBufferToBase64(arrayBuffer), mimeType);
     }
-
-    return text;
+    return text || transcribeWithWorkersAI(env, arrayBuffer);
 }
 
 export function splitTextIntoTtsChunks(text, maxLen = 160) {

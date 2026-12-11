@@ -3,7 +3,96 @@ import { TIME_ZONE, GEMINI_MODELS, getAllowedUserIds, isUserAuthorizedAsync, isO
 import { buildAiUserContext, parseCopilotResponse, generateSpeechAudio, extractGeminiCandidateText, geminiHeaders } from "../../services/ai.js";
 import { sendMessage, sendTelegramVoice } from "../../services/telegram.js";
 import { ensureTables } from "../../db/schema.js";
-import { getUserBriefingMode, getUserVoiceMode, claimDailyBroadcast } from "../../db/queries.js";
+import { getUserBriefingMode, getUserVoiceMode, claimDailyBroadcast, getUserSettings } from "../../db/queries.js";
+import { getExchangeRateSync } from "../../services/exchange_rate.js";
+import { formatAmount } from "../../utils/format.js";
+import { formatDebtMoney } from "../finance/debts.js";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SPIKE_RATIO = 1.5;
+const SPIKE_MIN_EXTRA_KHR = 40000; // ~$10, so small categories don't trigger noise
+const LOAN_OVERDUE_DAYS = 14;
+
+const daysBetween = (fromDate, toDate) => Math.round((Date.parse(toDate) - Date.parse(fromDate)) / DAY_MS);
+function ordinal(n) {
+    if (n % 100 >= 11 && n % 100 <= 13) return `${n}th`;
+    return `${n}${{ 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th"}`;
+}
+
+/**
+ * Turns spending, budget and loan figures into at most three short lines worth telling the user.
+ * Returns [] when nothing stands out, so a quiet day keeps the greeting short.
+ */
+export function buildBriefingInsights({ categoryRows = [], budgetKhr = 0, monthSpentKhr = 0, todayStr, overdueLoans = [], displayCurrency = "USD" }) {
+    const lines = [];
+    const money = (khr) => formatAmount(khr, displayCurrency);
+
+    const spike = categoryRows
+        .filter(r => r.weekly_avg > 0 && r.recent >= r.weekly_avg * SPIKE_RATIO && r.recent - r.weekly_avg >= SPIKE_MIN_EXTRA_KHR)
+        .sort((a, b) => (b.recent - b.weekly_avg) - (a.recent - a.weekly_avg))[0];
+    if (spike) {
+        const ratio = (spike.recent / spike.weekly_avg).toFixed(1);
+        lines.push(`📈 *${spike.category}* came to ${money(spike.recent)} over the last 7 days, ${ratio}× your usual week.`);
+    }
+
+    const [year, month, day] = todayStr.split("-").map(Number);
+    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const completedDays = day - 1;
+    if (budgetKhr > 0 && completedDays > 0) {
+        if (monthSpentKhr >= budgetKhr) {
+            lines.push(`🚨 You're ${money(monthSpentKhr - budgetKhr)} over this month's budget.`);
+        } else {
+            const dailyRate = monthSpentKhr / completedDays;
+            const passDay = dailyRate > 0 ? Math.floor(budgetKhr / dailyRate) + 1 : Infinity;
+            if (passDay <= daysInMonth) {
+                lines.push(`⚠️ At this pace you'll pass your monthly budget around the ${ordinal(passDay)}. ${money(budgetKhr - monthSpentKhr)} left.`);
+            }
+        }
+    }
+
+    if (overdueLoans.length > 0) {
+        const oldest = overdueLoans[0];
+        const more = overdueLoans.length - 1;
+        lines.push(`🤝 ${oldest.person_name} has owed you ${formatDebtMoney(oldest.amount, oldest.currency)} for ${daysBetween(oldest.date, todayStr)} days${more > 0 ? ` (+${more} more overdue)` : ""}. See /debts.`);
+    }
+
+    return lines;
+}
+
+export async function getBriefingInsights(db, userId) {
+    const todayStr = today();
+    const rate = getExchangeRateSync();
+    const monthStart = `${todayStr.slice(0, 8)}01`;
+    const [categories, month, loans, settings] = await Promise.all([
+        db.prepare(
+            `SELECT MAX(category) AS category,
+                    SUM(CASE WHEN date >= ? THEN amt ELSE 0 END) AS recent,
+                    SUM(CASE WHEN date < ? THEN amt ELSE 0 END) / 4.0 AS weekly_avg
+             FROM (SELECT category, date, CASE WHEN currency = 'USD' THEN amount * ? ELSE amount END AS amt
+                   FROM expenses
+                   WHERE user_id = ? AND type = 'expense' AND date >= ? AND date < ?
+                     AND LOWER(category) NOT LIKE '%loan%')
+             GROUP BY LOWER(category)`
+        ).bind(dateDaysAgo(7), dateDaysAgo(7), rate, userId, dateDaysAgo(35), todayStr).all(),
+        db.prepare(
+            `SELECT SUM(CASE WHEN currency = 'USD' THEN amount * ? ELSE amount END) AS spent
+             FROM expenses
+             WHERE user_id = ? AND type = 'expense' AND date >= ? AND date < ? AND LOWER(category) NOT LIKE '%loan%'`
+        ).bind(rate, userId, monthStart, todayStr).first(),
+        db.prepare(
+            "SELECT person_name, amount, currency, date FROM debts WHERE user_id = ? AND status = 'unpaid' AND date <= ? ORDER BY date ASC"
+        ).bind(userId, dateDaysAgo(LOAN_OVERDUE_DAYS)).all(),
+        getUserSettings(db, userId)
+    ]);
+    return buildBriefingInsights({
+        categoryRows: categories.results || [],
+        budgetKhr: settings?.monthly_budget || 0,
+        monthSpentKhr: month?.spent || 0,
+        todayStr,
+        overdueLoans: loans.results || [],
+        displayCurrency: settings?.display_currency || "USD"
+    });
+}
 
 /**
  * Resilient multi-model Gemini caller for JSON responses with automatic fallback.
@@ -87,6 +176,13 @@ Return pure JSON only:
             reply: `🌅 *Good morning, ${userTitle}!*\n\nReady whenever you are. Have a great day ahead! ☕`,
             voice_summary: `Good morning ${userTitle}! Ready whenever you are. Have a great day ahead.`
         };
+    }
+
+    try {
+        const insights = env.DB ? await getBriefingInsights(env.DB, userId) : [];
+        if (insights.length > 0) result.reply += `\n\n${insights.join("\n")}`;
+    } catch (e) {
+        console.warn("Briefing insights failed, sending greeting only:", e.message);
     }
 
     // Clean, minimal action buttons

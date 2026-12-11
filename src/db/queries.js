@@ -664,11 +664,43 @@ export async function saveChatMessage(db, userId, role, content) {
 export async function clearChatHistory(db, userId) {
     try {
         await db.prepare("DELETE FROM chat_history WHERE user_id = ?").bind(userId).run();
+        await db.prepare("DELETE FROM system_config WHERE key = ?").bind(chatSummaryKey(userId)).run();
         return true;
     } catch (e) {
         console.error("clearChatHistory error:", e);
         return false;
     }
+}
+
+const chatSummaryKey = (userId) => `chat_summary:${userId}`;
+
+/** Running summary of conversation older than the prompt's history window: { upToId, text }. */
+export async function getChatSummary(db, userId) {
+    try {
+        const row = await db.prepare("SELECT value FROM system_config WHERE key = ?").bind(chatSummaryKey(userId)).first();
+        return row?.value ? JSON.parse(row.value) : null;
+    } catch (e) {
+        console.warn("getChatSummary error:", e.message);
+        return null;
+    }
+}
+
+export async function saveChatSummary(db, userId, upToId, text) {
+    await db.prepare(
+        "INSERT INTO system_config (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) " +
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP"
+    ).bind(chatSummaryKey(userId), JSON.stringify({ upToId, text })).run();
+}
+
+/** Messages after afterId that have already scrolled out of the prompt's recent-history window. */
+export async function getChatMessagesBeforeWindow(db, userId, afterId, windowSize = 18) {
+    const { results } = await db.prepare(
+        `SELECT id, role, content FROM chat_history
+         WHERE user_id = ? AND id > ?
+           AND id < COALESCE((SELECT MIN(id) FROM (SELECT id FROM chat_history WHERE user_id = ? ORDER BY id DESC LIMIT ?)), 0)
+         ORDER BY id ASC`
+    ).bind(userId, afterId, userId, windowSize).all();
+    return results || [];
 }
 
 export async function getUserMemories(db, userId, limit = 20) {
@@ -992,30 +1024,49 @@ export async function searchLedger(db, userId, options = {}) {
     }
 
     const whereClause = conditions.join(" AND ");
-    params.push(limit);
 
     try {
-        const rows = await db.prepare(
-            `SELECT id, date, amount, currency, category, type, merchant, note, created_at 
-             FROM expenses 
-             WHERE ${whereClause} 
-             ORDER BY date DESC, id DESC 
-             LIMIT ?`
-        ).bind(...params).all();
+        // Totals cover every match, not only the rows returned, so "how much this year" is exact.
+        const [rows, totalsRows] = await Promise.all([
+            db.prepare(
+                `SELECT id, date, amount, currency, category, type, merchant, note, created_at 
+                 FROM expenses 
+                 WHERE ${whereClause} 
+                 ORDER BY date DESC, id DESC 
+                 LIMIT ?`
+            ).bind(...params, limit).all(),
+            db.prepare(
+                `SELECT type, currency, SUM(amount) AS total, COUNT(*) AS n
+                 FROM expenses
+                 WHERE ${whereClause}
+                 GROUP BY type, currency`
+            ).bind(...params).all()
+        ]);
 
         const exchangeRate = options.exchangeRate || getExchangeRateSync();
         const transactions = rows.results || [];
-        let totalKhr = 0;
-        for (const t of transactions) {
-            const amtKhr = t.currency === "USD" ? t.amount * exchangeRate : t.amount;
-            totalKhr += amtKhr;
+        let expenseTotalKhr = 0;
+        let incomeTotalKhr = 0;
+        let matchCount = 0;
+        for (const t of totalsRows.results || []) {
+            const amtKhr = t.currency === "USD" ? t.total * exchangeRate : t.total;
+            if (t.type === "income") incomeTotalKhr += amtKhr;
+            else expenseTotalKhr += amtKhr;
+            matchCount += t.n;
         }
+        const totalKhr = expenseTotalKhr + incomeTotalKhr;
+        const toUsd = (khr) => Number((khr / exchangeRate).toFixed(2));
 
         return {
             transactions,
             count: transactions.length,
+            matchCount,
             totalKhr,
-            totalUsd: Number((totalKhr / exchangeRate).toFixed(2))
+            totalUsd: toUsd(totalKhr),
+            expenseTotalKhr,
+            expenseTotalUsd: toUsd(expenseTotalKhr),
+            incomeTotalKhr,
+            incomeTotalUsd: toUsd(incomeTotalKhr)
         };
     } catch (e) {
         console.warn("searchLedger error:", e.message);

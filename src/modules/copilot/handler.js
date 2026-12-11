@@ -9,13 +9,17 @@ import {
     clearAllExpenses,
     saveChatMessage, 
     saveUserMemory,
-    getBudgetWarningText
+    getBudgetWarningText,
+    getChatSummary,
+    saveChatSummary,
+    getChatMessagesBeforeWindow
 } from "../../db/queries.js";
 import { isOwner } from "../../config/constants.js";
 import { getExchangeRateSync } from "../../services/exchange_rate.js";
 import { ensureTables } from "../../db/schema.js";
 import { telegram, sendMessage, safeEditOrSendMessage, sendTelegramVoice } from "../../services/telegram.js";
-import { buildAiUserContext, askAiCopilot, generateSpeechAudio } from "../../services/ai.js";
+import { buildAiUserContext, askAiCopilot, generateSpeechAudio, callOpenAiCompatibleApi } from "../../services/ai.js";
+import { GROQ_MODELS } from "../../config/constants.js";
 import { enforceAiQuota } from "../../services/ai_quota.js";
 export { sendFridayTacticalBriefing } from "./briefing.js";
 
@@ -327,6 +331,44 @@ export function buildSmartLocalFallback(query, context = {}) {
     };
 }
 
+const MEMORY_CATEGORIES = ["identity", "work", "goal", "rule", "preference"];
+const SUMMARY_BATCH_MIN = 10;
+
+/**
+ * Folds messages that scrolled out of the prompt's recent-history window into a short running
+ * summary, so Friday still knows what was discussed earlier. Runs after the reply is sent.
+ */
+export async function refreshConversationSummary(env, userId, previous) {
+    if (!env?.GROQ_API_KEY || !env?.DB) return; // shortcut: Groq only; add Gemini if Groq is ever dropped
+    try {
+        const older = await getChatMessagesBeforeWindow(env.DB, userId, previous?.upToId || 0);
+        if (older.length < SUMMARY_BATCH_MIN) return;
+
+        const transcript = older
+            .map(m => `${m.role === "model" ? "Friday" : "User"}: ${String(m.content).slice(0, 600)}`)
+            .join("\n");
+        const res = await callOpenAiCompatibleApi({
+            apiKey: env.GROQ_API_KEY,
+            models: [env.GROQ_MODEL, ...GROQ_MODELS].filter(Boolean),
+            messages: [
+                {
+                    role: "system",
+                    content: "You keep a running summary of a user's chat with their assistant Friday. Merge the previous summary with the new messages into at most 8 short bullet points: open questions, plans, decisions, numbers that were discussed, and anything the user may refer back to. Drop small talk and anything already finished. Reply with the bullets only."
+                },
+                { role: "user", content: `Previous summary:\n${previous?.text || "(none)"}\n\nNew messages:\n${transcript}` }
+            ],
+            temperature: 0.2,
+            jsonMode: false,
+            timeoutMs: 8000
+        });
+        if (res?.text) {
+            await saveChatSummary(env.DB, userId, older[older.length - 1].id, res.text.slice(0, 2000));
+        }
+    } catch (err) {
+        console.warn("Conversation summary refresh failed (non-fatal):", err.message);
+    }
+}
+
 export async function handleAiCopilotQuery(env, chatId, userId, query, from, messageId = null, isVoice = false, isThinking = false) {
     try {
         await ensureTables(env.DB);
@@ -388,6 +430,8 @@ export async function handleAiCopilotQuery(env, chatId, userId, query, from, mes
         // previous Deep Thought reply, but every such reply is saved with the 🧠 header, so the
         // mode never switched off again and plain messages kept being answered as /think.
         context.isThinking = isThinking;
+        const chatSummary = await getChatSummary(env.DB, userId);
+        context.conversationSummary = chatSummary?.text || null;
         let result = null;
 
         // Try conversational AI if keys are present
@@ -427,6 +471,7 @@ export async function handleAiCopilotQuery(env, chatId, userId, query, from, mes
             : (result.action && typeof result.action === "object" ? [result.action] : []);
 
         let hasLoggedExpense = false;
+        const savedFacts = [];
         for (const act of actionsToExecute) {
             try {
                 if (!act || typeof act !== "object" || act.alreadyExecuted) continue;
@@ -472,12 +517,18 @@ export async function handleAiCopilotQuery(env, chatId, userId, query, from, mes
                         "INSERT INTO reminders (user_id, chat_id, title, reminder_time, target_date, frequency, type, is_active) VALUES (?, ?, ?, ?, ?, ?, 'custom', 1)"
                     ).bind(userId, String(chatId), cleanTitle, cleanTime, targetDate, freq).run();
                 } else if (act.type === "add_memory" && act.fact) {
-                    const memCat = act.category || "preference";
+                    const memCat = MEMORY_CATEGORIES.includes(act.category) ? act.category : "preference";
                     await saveUserMemory(env.DB, userId, act.fact.trim(), memCat);
+                    savedFacts.push(act.fact.trim());
                 }
             } catch (actErr) {
                 console.error("Failed to execute AI Copilot action:", actErr);
             }
+        }
+
+        if (savedFacts.length > 0 && result?.reply) {
+            // Say what was remembered, so an unwanted auto-saved fact can be removed with /memory
+            result.reply += `\n\n🧠 _Noted: ${savedFacts.map(f => f.replace(/[_*`]/g, "")).join("; ")}_`;
         }
 
         if (hasLoggedExpense && env.DB) {
@@ -515,6 +566,7 @@ export async function handleAiCopilotQuery(env, chatId, userId, query, from, mes
             } catch (voiceErr) {
                 console.warn("Spoken reply generation failed, falling back to text:", voiceErr.message);
             }
+            await refreshConversationSummary(env, userId, chatSummary);
             return;
         }
 
@@ -529,6 +581,7 @@ export async function handleAiCopilotQuery(env, chatId, userId, query, from, mes
             };
         }
         await sendMessage(env, chatId, result.reply, extra);
+        await refreshConversationSummary(env, userId, chatSummary);
     } catch (criticalErr) {
         console.error("Critical handleAiCopilotQuery error:", criticalErr);
         await sendMessage(

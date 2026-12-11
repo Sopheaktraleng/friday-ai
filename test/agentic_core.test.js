@@ -56,17 +56,20 @@ describe("Core AI & Agentic Intelligence Adjustments", () => {
         });
 
         it("executeCopilotTool should execute query_ledger tool", async () => {
+            const rows = [
+                { id: 1, date: "2026-10-25", amount: 4.5, currency: "USD", category: "Coffee", type: "expense" },
+                { id: 2, date: "2026-10-24", amount: 12, currency: "USD", category: "Coffee", type: "expense" }
+            ];
             const mockDb = {
-                prepare: vi.fn().mockReturnValue({
+                prepare: vi.fn().mockImplementation((sql) => ({
                     bind: vi.fn().mockReturnValue({
                         all: vi.fn().mockResolvedValue({
-                            results: [
-                                { id: 1, date: "2026-10-25", amount: 4.5, currency: "USD", category: "Coffee", type: "expense" },
-                                { id: 2, date: "2026-10-24", amount: 12, currency: "USD", category: "Coffee", type: "expense" }
-                            ]
+                            results: sql.includes("SUM(amount)")
+                                ? [{ type: "expense", currency: "USD", total: 16.5, n: 2 }]
+                                : rows
                         })
                     })
-                })
+                }))
             };
 
             const result = await executeCopilotTool(mockDb, "user_1", "chat_1", "query_ledger", {
@@ -877,6 +880,61 @@ describe("Core AI & Agentic Intelligence Adjustments", () => {
             expect(result.reply).toContain("Groq");
             expect(result.actions).toHaveLength(1);
             expect(result.actions[0].type).toBe("add_expense");
+        });
+
+        it("askAiCopilot lets Groq look up the ledger, then answers from the lookup results", async () => {
+            const groqBodies = [];
+            fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+                if (!String(url).includes("groq.com")) return new Response("{}", { status: 500 });
+                const body = JSON.parse(init.body);
+                groqBodies.push(body);
+                const message = groqBodies.length === 1
+                    ? { content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "query_ledger", arguments: JSON.stringify({ category: "Coffee", from_date: "2026-03-01", to_date: "2026-03-31" }) } }] }
+                    : { content: JSON.stringify({ reply: "You spent $42 on coffee in March.", actions: [] }) };
+                return new Response(JSON.stringify({ choices: [{ message }] }), { status: 200 });
+            });
+            const db = {
+                prepare: vi.fn().mockImplementation((sql) => ({
+                    bind: vi.fn().mockReturnValue({
+                        all: vi.fn().mockResolvedValue({
+                            results: sql.includes("SUM(amount)")
+                                ? [{ type: "expense", currency: "USD", total: 42, n: 12 }]
+                                : [{ id: 1, date: "2026-03-30", amount: 3.5, currency: "USD", category: "Coffee", type: "expense" }]
+                        })
+                    })
+                }))
+            };
+
+            const result = await askAiCopilot({ GROQ_API_KEY: "k" }, "How much did I spend on coffee in March?", {
+                isThinking: false, chatHistory: [], db, userId: "u1", chatId: "c1"
+            });
+
+            expect(groqBodies).toHaveLength(2);
+            expect(groqBodies[0].tools.map(t => t.function.name)).toEqual(["query_ledger", "query_work_logs", "search_memories"]);
+            expect(groqBodies[0].tools[0].function.parameters.type).toBe("object");
+            expect(groqBodies[0].response_format).toBeUndefined();
+            expect(groqBodies[1].tools).toBeUndefined();
+            expect(groqBodies[1].messages[0].content).toContain("<database_lookup_results>");
+            expect(groqBodies[1].messages[0].content).toContain('"expenseTotalUsd":42');
+            expect(result.engine).toBe("groq");
+            expect(result.reply).toBe("You spent $42 on coffee in March.");
+        });
+
+        it("askAiCopilot never runs write tools requested through Groq tool calls", async () => {
+            let calls = 0;
+            fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+                calls++;
+                const message = calls === 1
+                    ? { tool_calls: [{ id: "c1", type: "function", function: { name: "add_expense", arguments: "{\"amount\":5}" } }] }
+                    : { content: JSON.stringify({ reply: "ok", actions: [] }) };
+                return new Response(JSON.stringify({ choices: [{ message }] }), { status: 200 });
+            });
+            const db = { prepare: vi.fn() };
+
+            const result = await askAiCopilot({ GROQ_API_KEY: "k" }, "log 5 coffee", { isThinking: false, chatHistory: [], db, userId: "u1" });
+
+            expect(db.prepare).not.toHaveBeenCalled();
+            expect(result.reply).toBe("ok");
         });
 
         it("askAiCopilot should seamlessly cascade to Gemini if Groq encounters an error", async () => {
