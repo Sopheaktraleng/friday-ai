@@ -5,8 +5,6 @@ import {
     deleteExpenseById,
     setDisplayCurrency,
     setMonthlyBudget,
-    clearToday,
-    clearAllExpenses,
     saveChatMessage, 
     saveUserMemory,
     getBudgetWarningText,
@@ -21,6 +19,7 @@ import { telegram, sendMessage, safeEditOrSendMessage, sendTelegramVoice } from 
 import { buildAiUserContext, askAiCopilot, generateSpeechAudio, callOpenAiCompatibleApi } from "../../services/ai.js";
 import { GROQ_MODELS } from "../../config/constants.js";
 import { enforceAiQuota } from "../../services/ai_quota.js";
+import { askClearConfirmation } from "../finance/commands.js";
 export { sendFridayTacticalBriefing } from "./briefing.js";
 
 /**
@@ -472,6 +471,7 @@ export async function handleAiCopilotQuery(env, chatId, userId, query, from, mes
 
         let hasLoggedExpense = false;
         const savedFacts = [];
+        let needsClearConfirm = false;
         for (const act of actionsToExecute) {
             try {
                 if (!act || typeof act !== "object" || act.alreadyExecuted) continue;
@@ -497,10 +497,9 @@ export async function handleAiCopilotQuery(env, chatId, userId, query, from, mes
                     const bCurr = (act.currency || context.displayCurrency || "USD").toUpperCase();
                     const budgetKhr = bCurr === "USD" ? Math.round(act.amount * getExchangeRateSync()) : Math.round(act.amount);
                     await setMonthlyBudget(env.DB, userId, budgetKhr);
-                } else if (act.type === "clear_today_expenses") {
-                    await clearToday(env.DB, userId);
-                } else if (act.type === "clear_all_transactions") {
-                    await clearAllExpenses(env.DB, userId);
+                } else if (act.type === "clear_today_expenses" || act.type === "clear_all_transactions") {
+                    // Never delete on the AI's word alone: a misread message must not wipe the ledger
+                    needsClearConfirm = true;
                 } else if (act.type === "add_work" && act.content) {
                     const curTime = currentTime();
                     const curDate = today();
@@ -524,6 +523,12 @@ export async function handleAiCopilotQuery(env, chatId, userId, query, from, mes
             } catch (actErr) {
                 console.error("Failed to execute AI Copilot action:", actErr);
             }
+        }
+
+        if (needsClearConfirm) {
+            // The AI's own reply may already claim the data is gone; nothing has been deleted yet
+            result.reply = "⚠️ Clearing transactions can't be undone, so I need you to confirm it below.";
+            result.voice_summary = "Please confirm on screen before I clear any transactions.";
         }
 
         if (savedFacts.length > 0 && result?.reply) {
@@ -566,6 +571,7 @@ export async function handleAiCopilotQuery(env, chatId, userId, query, from, mes
             } catch (voiceErr) {
                 console.warn("Spoken reply generation failed, falling back to text:", voiceErr.message);
             }
+            if (needsClearConfirm) await askClearConfirmation(env, chatId);
             await refreshConversationSummary(env, userId, chatSummary);
             return;
         }
@@ -581,6 +587,7 @@ export async function handleAiCopilotQuery(env, chatId, userId, query, from, mes
             };
         }
         await sendMessage(env, chatId, result.reply, extra);
+        if (needsClearConfirm) await askClearConfirmation(env, chatId);
         await refreshConversationSummary(env, userId, chatSummary);
     } catch (criticalErr) {
         console.error("Critical handleAiCopilotQuery error:", criticalErr);

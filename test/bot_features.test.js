@@ -752,6 +752,37 @@ describe("Bot Improvements & Stability", () => {
 
             fetchSpy.mockRestore();
         });
+
+        it("handleAiCopilotQuery asks for confirmation instead of clearing the ledger", async () => {
+            const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+                Promise.resolve(new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 }))
+            );
+            const executedSql = [];
+            const mockDb = {
+                batch: vi.fn().mockResolvedValue([]),
+                prepare: vi.fn().mockImplementation((sql) => {
+                    executedSql.push(sql);
+                    return {
+                        bind: vi.fn().mockReturnValue({
+                            run: vi.fn().mockResolvedValue({ meta: { changes: 1 } }),
+                            first: vi.fn().mockResolvedValue(null),
+                            all: vi.fn().mockResolvedValue({ results: [] })
+                        })
+                    };
+                })
+            };
+
+            await handleAiCopilotQuery({ DB: mockDb, TELEGRAM_BOT_TOKEN: "t" }, 123456, "849550186", "clear all", { id: 849550186, first_name: "Boss" });
+
+            expect(executedSql.some(sql => /DELETE FROM expenses/i.test(sql))).toBe(false);
+            const sent = fetchSpy.mock.calls.map(c => JSON.parse(c[1]?.body || "{}")).filter(b => b.text);
+            expect(sent.some(b => b.text.includes("confirm it below"))).toBe(true);
+            expect(sent.some(b => b.text.includes("purged"))).toBe(false);
+            const buttons = sent.flatMap(b => b.reply_markup?.inline_keyboard?.flat() || []).map(btn => btn.callback_data);
+            expect(buttons).toContain("clear_all_warn");
+
+            fetchSpy.mockRestore();
+        });
     });
 
     describe("Real-Time Live Google Search Grounding", () => {
