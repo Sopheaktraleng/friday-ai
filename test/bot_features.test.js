@@ -742,7 +742,8 @@ describe("Bot Improvements & Stability", () => {
 
             // 4. Should confirm via Telegram sendMessage
             expect(fetchSpy).toHaveBeenCalled();
-            const sendMessageCall = fetchSpy.mock.calls.find(c => {
+            // The first message is the "Thinking…" placeholder; the answer comes after it
+            const sendMessageCall = fetchSpy.mock.calls.findLast(c => {
                 const body = JSON.parse(c[1]?.body || "{}");
                 return body.text !== undefined;
             });
@@ -900,7 +901,8 @@ describe("Bot Improvements & Stability", () => {
             );
 
             expect(fetchSpy).toHaveBeenCalled();
-            const sendMessageCall = fetchSpy.mock.calls.find(c => {
+            // The first message is the "Thinking…" placeholder; the answer comes after it
+            const sendMessageCall = fetchSpy.mock.calls.findLast(c => {
                 const body = JSON.parse(c[1]?.body || "{}");
                 return body.text !== undefined;
             });
@@ -1136,7 +1138,8 @@ describe("Bot Improvements & Stability", () => {
             );
 
             expect(fetchSpy).toHaveBeenCalled();
-            const sendMessageCall = fetchSpy.mock.calls.find(c => {
+            // The first message is the "Thinking…" placeholder; the answer comes after it
+            const sendMessageCall = fetchSpy.mock.calls.findLast(c => {
                 const body = JSON.parse(c[1]?.body || "{}");
                 return body.text !== undefined;
             });
@@ -1221,7 +1224,7 @@ describe("Bot Improvements & Stability", () => {
                 "https://cashflow.workers.dev"
             );
 
-            expect(capturedUrl).toContain("gemini-3.6-flash");
+            expect(capturedUrl).toContain("gemini-4-hydrogen");
 
             const sendMsgCall = fetchSpy.mock.calls.find(c => {
                 const body = JSON.parse(c[1]?.body || "{}");

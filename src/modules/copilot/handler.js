@@ -369,6 +369,9 @@ export async function refreshConversationSummary(env, userId, previous) {
 }
 
 export async function handleAiCopilotQuery(env, chatId, userId, query, from, messageId = null, isVoice = false, isThinking = false) {
+    // "Thinking…" message shown while the AI works, then edited into the answer
+    let placeholder = null;
+    const placeholderId = async () => (await placeholder)?.result?.message_id || null;
     try {
         await ensureTables(env.DB);
         const cleanQuery = (query || "").trim();
@@ -410,6 +413,9 @@ export async function handleAiCopilotQuery(env, chatId, userId, query, from, mes
         }
 
         if (!(await enforceAiQuota(env, chatId, userId))) return;
+
+        // Not awaited: the AI starts working while Telegram delivers the placeholder
+        placeholder = sendMessage(env, chatId, isThinking ? "🧠 _Thinking it through…_" : "💭 _Thinking…_", { parse_mode: "Markdown" }).catch(() => null);
 
         const context = await buildAiUserContext(env.DB, userId, cleanQuery);
         const shouldVoice = isVoice || context.voiceMode === "on";
@@ -560,7 +566,8 @@ export async function handleAiCopilotQuery(env, chatId, userId, query, from, mes
         // If voice mode is active (or input was voice/speak), deliver text instantly, then send audio transmission
         if (shouldVoice) {
             // Deliver text response immediately so user reads reply with zero latency
-            await sendMessage(env, chatId, result.reply, { parse_mode: "Markdown" });
+            await safeEditOrSendMessage(env, chatId, await placeholderId(), result.reply, { parse_mode: "Markdown" });
+            placeholder = null;
 
             try {
                 const spokenText = result.voice_summary || result.reply;
@@ -586,14 +593,16 @@ export async function handleAiCopilotQuery(env, chatId, userId, query, from, mes
                 inline_keyboard: [[{ text: "🔊 Listen", callback_data: "speak_last" }]]
             };
         }
-        await sendMessage(env, chatId, result.reply, extra);
+        await safeEditOrSendMessage(env, chatId, await placeholderId(), result.reply, extra);
+        placeholder = null; // answer delivered: a later error must not overwrite it
         if (needsClearConfirm) await askClearConfirmation(env, chatId);
         await refreshConversationSummary(env, userId, chatSummary);
     } catch (criticalErr) {
         console.error("Critical handleAiCopilotQuery error:", criticalErr);
-        await sendMessage(
+        await safeEditOrSendMessage(
             env,
             chatId,
+            await placeholderId(),
             `🛡️ *F.R.I.D.A.Y. Diagnostics*\n\nBoss, an unexpected processing exception occurred. All ledgers remain intact.\n\nType \`/hub\` or \`/today\` to inspect your accounts.`,
             {
                 parse_mode: "Markdown",

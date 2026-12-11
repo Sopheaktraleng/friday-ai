@@ -10,6 +10,9 @@ export const GROQ_MODELS = [
 ];
 
 // Flagship deep reasoning models on Groq for /think queries (maximum accuracy MoE)
+// The Groq model that accepts images (receipt scanning fallback)
+export const GROQ_VISION_MODEL = "qwen/qwen3.8-27b";
+
 export const GROQ_THINKING_MODELS = [
     "openai/gpt-oss-120b",
     "qwen/qwen3.8-27b"
@@ -30,6 +33,12 @@ export const GEMINI_FAST_MODELS = [
 ];
 
 // Flagship high-intelligence reasoning models for /think queries (free tier accessible)
+// Strongest free-tier Gemini models, used only for /think: their daily free quota is small (~20 requests)
+export const GEMINI_TOP_THINKING_MODELS = [
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash"
+];
+
 export const GEMINI_THINKING_MODELS = [
     "gemini-3.6-flash",         // Primary flagship reasoning engine (600+ thought tokens)
     "gemini-3.5-flash"          // Deep intelligence reasoning

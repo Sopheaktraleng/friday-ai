@@ -1,4 +1,4 @@
-import { TIME_ZONE, GEMINI_MODELS, GEMINI_FAST_MODELS, GEMINI_THINKING_MODELS, GROQ_MODELS, GROQ_THINKING_MODELS, OPENROUTER_MODELS, isOwner } from "../config/constants.js";
+import { TIME_ZONE, GEMINI_MODELS, GEMINI_FAST_MODELS, GEMINI_THINKING_MODELS, GEMINI_TOP_THINKING_MODELS, GROQ_MODELS, GROQ_THINKING_MODELS, GROQ_VISION_MODEL, OPENROUTER_MODELS, isOwner } from "../config/constants.js";
 import { getExchangeRateSync } from "./exchange_rate.js";
 import { today, currentTime, monthPrefix, monthRange, normalizeReminderTime } from "../utils/time.js";
 import { cleanMd, normalizeCategory } from "../utils/format.js";
@@ -260,10 +260,8 @@ Return ONLY pure JSON.`;
     return null;
 }
 
-export async function parseReceiptWithWorkersAI(env, base64Data, mimeType = "image/jpeg", caption = "") {
-    if (!env.AI) return null;
-
-    const prompt = `You are a financial receipt and bank slip analyzer. Examine this image (ABA Bank, Bakong, KHQR, Acleda, Wing, or restaurant receipt).
+function buildReceiptPrompt(caption = "") {
+    return `You are a financial receipt and bank slip analyzer. Examine this image (ABA Bank, Bakong, KHQR, Acleda, Wing, or restaurant receipt).
 Extract transaction details into JSON:
 {
   "is_slip": true,
@@ -279,6 +277,32 @@ Extract transaction details into JSON:
 If this image is not a payment slip or receipt, set "is_slip": false.
 ${caption ? `User caption note: "${caption}"` : ""}
 Output valid JSON only without explanations.`;
+}
+
+/** Groq's Qwen reads images too, and is stronger than Workers AI's Llama 11B at receipts. */
+export async function parseReceiptWithGroq(env, base64Data, mimeType = "image/jpeg", caption = "") {
+    if (!env.GROQ_API_KEY) return null;
+    const res = await callOpenAiCompatibleApi({
+        apiKey: env.GROQ_API_KEY,
+        models: [GROQ_VISION_MODEL],
+        messages: [{
+            role: "user",
+            content: [
+                { type: "text", text: buildReceiptPrompt(caption) },
+                { type: "image_url", image_url: { url: `data:${mimeType};base64,${base64Data}` } }
+            ]
+        }],
+        temperature: 0.1,
+        jsonMode: true,
+        timeoutMs: 15000
+    });
+    return res?.text ? parseExtractedJson(res.text) : null;
+}
+
+export async function parseReceiptWithWorkersAI(env, base64Data, mimeType = "image/jpeg", caption = "") {
+    if (!env.AI) return null;
+
+    const prompt = buildReceiptPrompt(caption);
 
     try {
         const imageUri = `data:${mimeType};base64,${base64Data}`;
@@ -305,7 +329,7 @@ Output valid JSON only without explanations.`;
 }
 
 export async function parseReceiptImage(env, base64Data, mimeType = "image/jpeg", caption = "") {
-    if (!env.GEMINI_API_KEY && !env.AI) {
+    if (!env.GEMINI_API_KEY && !env.GROQ_API_KEY && !env.AI) {
         throw new Error(
             "AI OCR is not configured.\n\n" +
             "To enable receipt & KHQR bank slip scanning, set your free Google Gemini API key:\n" +
@@ -321,8 +345,17 @@ export async function parseReceiptImage(env, base64Data, mimeType = "image/jpeg"
                 return geminiResult;
             }
         } catch (e) {
-            console.warn("Gemini vision error, trying Workers AI:", e.message);
+            console.warn("Gemini vision error, trying Groq:", e.message);
         }
+    }
+
+    try {
+        const groqResult = await parseReceiptWithGroq(env, base64Data, mimeType, caption);
+        if (groqResult && groqResult.amount) {
+            return groqResult;
+        }
+    } catch (e) {
+        console.warn("Groq vision error, trying Workers AI:", e.message);
     }
 
     if (env.AI) {
@@ -1472,64 +1505,67 @@ export async function askAiCopilot(env, userQuery, context) {
 
     const isThinkingMode = context?.isThinking === true;
 
-    // Flagship reasoning engine for /think queries (Groq 120B MoE or OpenRouter)
-    if (isThinkingMode) {
-        if (env?.GROQ_API_KEY) {
-            try {
-                const groqRes = await callOpenAiWithLookups({
-                    apiKey: env.GROQ_API_KEY,
-                    baseUrl: "https://api.groq.com/openai/v1",
-                    models: [env?.GROQ_THINKING_MODEL, ...GROQ_THINKING_MODELS].filter(Boolean),
-                    temperature: 0.25,
-                    jsonMode: true,
-                    timeoutMs: 8000,
-                    deadlineAt
-                }, context, prompt, userQuery);
+    // Free OpenRouter reasoning models: weaker than Gemini's thinking models, so they are the last resort for /think
+    const tryOpenRouterThinking = async () => {
+        if (!isThinkingMode || !env?.OPENROUTER_API_KEY) return null;
+        try {
+            const orMessages = buildOpenAiMessages(context?.chatHistory || [], userQuery, prompt);
+            const orRes = await callOpenAiCompatibleApi({
+                apiKey: env.OPENROUTER_API_KEY,
+                baseUrl: "https://openrouter.ai/api/v1",
+                models: [env?.OPENROUTER_MODEL, ...OPENROUTER_MODELS].filter(Boolean),
+                messages: orMessages,
+                temperature: 0.35,
+                jsonMode: true,
+                timeoutMs: 7000,
+                deadlineAt
+            });
 
-                if (groqRes && groqRes.text) {
-                    const parsed = parseCopilotResponse(groqRes.text);
-                    if (parsed && (parsed.reply || (parsed.actions && parsed.actions.length > 0))) {
-                        return {
-                            ...parsed,
-                            engine: "groq_reasoning",
-                            model: groqRes.model
-                        };
-                    }
+            if (orRes && orRes.text) {
+                const parsed = parseCopilotResponse(orRes.text);
+                if (parsed && (parsed.reply || (parsed.actions && parsed.actions.length > 0))) {
+                    return {
+                        ...parsed,
+                        engine: "openrouter",
+                        model: orRes.model
+                    };
                 }
-            } catch (err) {
-                console.warn("Groq reasoning engine error, cascading:", err.message);
             }
+        } catch (orErr) {
+            console.warn("OpenRouter deep thinking error, no reasoning engine left:", orErr.message);
         }
+        return null;
+    };
 
-        if (env?.OPENROUTER_API_KEY) {
-            try {
-                const orMessages = buildOpenAiMessages(context?.chatHistory || [], userQuery, prompt);
-                const orRes = await callOpenAiCompatibleApi({
-                    apiKey: env.OPENROUTER_API_KEY,
-                    baseUrl: "https://openrouter.ai/api/v1",
-                    models: [env?.OPENROUTER_MODEL, ...OPENROUTER_MODELS].filter(Boolean),
-                    messages: orMessages,
-                    temperature: 0.35,
-                    jsonMode: true,
-                    timeoutMs: 7000,
-                    deadlineAt
-                });
+    // /think order: Gemini thinking (strongest reasoning), then Groq 120B (fast), then free OpenRouter models
+    const tryGroqThinking = async () => {
+        if (!isThinkingMode || !env?.GROQ_API_KEY) return null;
+        try {
+            const groqRes = await callOpenAiWithLookups({
+                apiKey: env.GROQ_API_KEY,
+                baseUrl: "https://api.groq.com/openai/v1",
+                models: [env?.GROQ_THINKING_MODEL, ...GROQ_THINKING_MODELS].filter(Boolean),
+                temperature: 0.25,
+                jsonMode: true,
+                timeoutMs: 8000,
+                deadlineAt
+            }, context, prompt, userQuery);
 
-                if (orRes && orRes.text) {
-                    const parsed = parseCopilotResponse(orRes.text);
-                    if (parsed && (parsed.reply || (parsed.actions && parsed.actions.length > 0))) {
-                        return {
-                            ...parsed,
-                            engine: "openrouter",
-                            model: orRes.model
-                        };
-                    }
+            if (groqRes && groqRes.text) {
+                const parsed = parseCopilotResponse(groqRes.text);
+                if (parsed && (parsed.reply || (parsed.actions && parsed.actions.length > 0))) {
+                    return {
+                        ...parsed,
+                        engine: "groq_reasoning",
+                        model: groqRes.model
+                    };
                 }
-            } catch (orErr) {
-                console.warn("OpenRouter deep thinking error, cascading to Gemini:", orErr.message);
             }
+        } catch (err) {
+            console.warn("Groq reasoning engine error, trying next engine:", err.message);
         }
-    }
+        return null;
+    };
 
     // Fast performance engine for routine chat, logging, and questions (~200ms)
     const tryGroqFast = async () => {
@@ -1568,6 +1604,11 @@ export async function askAiCopilot(env, userQuery, context) {
         if (groqResult) return groqResult;
     }
 
+    if (!env.GEMINI_API_KEY) {
+        const backupResult = (await tryGroqThinking()) || (await tryOpenRouterThinking());
+        if (backupResult) return backupResult;
+    }
+
     if (env.GEMINI_API_KEY) {
         const explicitModel = env?.GEMINI_MODEL;
         
@@ -1577,11 +1618,12 @@ export async function askAiCopilot(env, userQuery, context) {
         let lastQuotaError = null;
 
         if (isThinkingMode) {
-            // Flagship reasoning brain ONLY: gemini-3.6-flash, gemini-3.5-flash
+            // Reasoning models only: free top models (gemini-4-hydrogen, gemini-3.8-flash), then 3.6/3.5 flash
             // NO fallback to fast models if thinking runs out of tokens/quota
             const thinkingExplicit = env?.GEMINI_THINKING_MODEL || explicitModel;
             candidateModels = Array.from(new Set([
                 thinkingExplicit,
+                ...GEMINI_TOP_THINKING_MODELS,
                 ...GEMINI_THINKING_MODELS
             ].filter(Boolean)));
             timeoutMs = 7000;
@@ -1784,6 +1826,8 @@ export async function askAiCopilot(env, userQuery, context) {
         }
 
         if (isThinkingMode) {
+            const backupResult = (await tryGroqThinking()) || (await tryOpenRouterThinking());
+            if (backupResult) return backupResult;
             const isOwner = context?.isOwner !== false;
             const addressTitle = isOwner ? "Boss" : (context?.userName || "there");
             if (lastQuotaError) {

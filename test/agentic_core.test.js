@@ -386,10 +386,10 @@ describe("Core AI & Agentic Intelligence Adjustments", () => {
             await askAiCopilot(env, "how are you", { ...baseCtx, isThinking: false });
             expect(calledModels[0]).toBe("gemini-flash-lite-latest");
 
-            // 2. /think deep reasoning query should call gemini-3.6-flash first
+            // 2. /think deep reasoning query should call the strongest free model (gemini-4-hydrogen) first
             calledModels.length = 0;
             await askAiCopilot(env, "Analyze our cashflow runway", { ...baseCtx, isThinking: true });
-            expect(calledModels[0]).toBe("gemini-3.6-flash");
+            expect(calledModels[0]).toBe("gemini-4-hydrogen");
 
             fetchSpy.mockRestore();
         });
