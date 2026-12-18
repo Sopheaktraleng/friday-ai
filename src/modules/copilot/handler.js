@@ -16,7 +16,7 @@ import { isOwner } from "../../config/constants.js";
 import { getExchangeRateSync } from "../../services/exchange_rate.js";
 import { ensureTables } from "../../db/schema.js";
 import { telegram, sendMessage, safeEditOrSendMessage, sendTelegramVoice } from "../../services/telegram.js";
-import { buildAiUserContext, askAiCopilot, generateSpeechAudio, callOpenAiCompatibleApi } from "../../services/ai.js";
+import { buildAiUserContext, askAiCopilot, reflectOnThinkingAnswer, generateSpeechAudio, callOpenAiCompatibleApi } from "../../services/ai.js";
 import { GROQ_MODELS } from "../../config/constants.js";
 import { enforceAiQuota } from "../../services/ai_quota.js";
 import { askClearConfirmation } from "../finance/commands.js";
@@ -443,6 +443,10 @@ export async function handleAiCopilotQuery(env, chatId, userId, query, from, mes
         if (env.GROQ_API_KEY || env.OPENROUTER_API_KEY || env.GEMINI_API_KEY || env.AI) {
             try {
                 result = await askAiCopilot(env, cleanQuery, context);
+                // /think gets a single self-critique pass to catch bad math or vague advice
+                if (isThinking && result?.reply) {
+                    result = await reflectOnThinkingAnswer(env, cleanQuery, result);
+                }
             } catch (aiErr) {
                 console.warn("askAiCopilot error, switching to smart local fallback:", aiErr.message);
             }

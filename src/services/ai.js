@@ -1458,8 +1458,150 @@ async function callOpenAiWithLookups(options, context, prompt, userQuery) {
     });
 }
 
+// Nightly sweep: reads recent chat, extracts durable personal facts the live
+// add_memory action missed, and inserts them. Dedupes against existing memories.
+export async function extractAndSaveDailyFacts(env, userId) {
+    if (!env?.DB || !env?.GROQ_API_KEY || !userId) return { added: 0 };
+    try {
+        const [history, existing] = await Promise.all([
+            getRecentChatHistory(env.DB, userId, 40),
+            getUserMemories(env.DB, userId, 60)
+        ]);
+        if (!history || history.length < 4) return { added: 0 };
+
+        const transcript = history
+            .map(m => `${m.role === "model" ? "Friday" : "User"}: ${String(m.content).slice(0, 400)}`)
+            .join("\n");
+        const existingFacts = existing.map(m => `- [${m.category}] ${m.fact}`).join("\n") || "(none yet)";
+
+        const prompt = `You curate long-term memory for a personal assistant.
+From the conversation below, extract durable personal facts about the user that would help future replies feel personal.
+
+Keep ONLY facts that will still be true next month: salary, pay day, fixed bills, family names, job, manager, stable goals, habits, allergies, likes/dislikes, standing rules ("never remind me on Sundays").
+Skip: passing moods, one-off events, items already in <existing_memory>, small talk, numbers logged as transactions.
+Output pure JSON:
+{"facts":[{"category":"identity|work|goal|rule|preference","fact":"one short third-person sentence"}]}
+If nothing new, return {"facts":[]}.
+
+<existing_memory>
+${existingFacts}
+</existing_memory>
+
+<conversation>
+${transcript}
+</conversation>`;
+
+        const resp = await callOpenAiCompatibleApi({
+            apiKey: env.GROQ_API_KEY,
+            baseUrl: "https://api.groq.com/openai/v1",
+            models: [env?.GROQ_MODEL, ...GROQ_MODELS].filter(Boolean),
+            messages: [{ role: "user", content: prompt }],
+            temperature: 0.15,
+            jsonMode: true,
+            timeoutMs: 6000
+        });
+
+        const parsed = parseExtractedJson(resp?.text || "");
+        const facts = Array.isArray(parsed?.facts) ? parsed.facts : [];
+        let added = 0;
+        for (const f of facts) {
+            if (!f?.fact || typeof f.fact !== "string") continue;
+            const trimmed = f.fact.trim();
+            if (trimmed.length < 8 || trimmed.length > 220) continue;
+            const cat = ["identity", "work", "goal", "rule", "preference"].includes(f.category) ? f.category : "preference";
+            const inserted = await saveUserMemory(env.DB, userId, trimmed, cat);
+            if (inserted) added++;
+        }
+        return { added };
+    } catch (err) {
+        console.warn("extractAndSaveDailyFacts non-fatal error:", err.message);
+        return { added: 0, error: err.message };
+    }
+}
+
+// Single self-critique pass for /think answers: catches missing numbers, wrong math,
+// and vague recommendations. If critique says 'ok', returns the original result unchanged.
+export async function reflectOnThinkingAnswer(env, userQuery, result) {
+    if (!result?.reply || !env?.GROQ_API_KEY) return result;
+    const critiquePrompt = `You are a senior reviewer. The user asked:
+"${userQuery}"
+
+Friday answered:
+"""
+${result.reply}
+"""
+
+In 1–3 sentences, flag any factual error, math mistake, missing trade-off, or vague hand-wave.
+If the answer is solid, reply with exactly: ok
+Otherwise reply with: FIX: <concise correction or the sharper answer>`;
+    try {
+        const critique = await callOpenAiCompatibleApi({
+            apiKey: env.GROQ_API_KEY,
+            baseUrl: "https://api.groq.com/openai/v1",
+            models: [env?.GROQ_MODEL, ...GROQ_MODELS].filter(Boolean),
+            messages: [{ role: "user", content: critiquePrompt }],
+            temperature: 0.1,
+            timeoutMs: 3500
+        });
+        const raw = (critique?.text || "").trim();
+        if (!raw || /^ok\b/i.test(raw)) return result;
+        const fixMatch = raw.match(/FIX:\s*([\s\S]+)/i);
+        if (!fixMatch) return result;
+        const fix = fixMatch[1].trim();
+        if (fix.length < 15) return result;
+
+        // Merge original + fix into one polished reply
+        const merged = await callOpenAiCompatibleApi({
+            apiKey: env.GROQ_API_KEY,
+            baseUrl: "https://api.groq.com/openai/v1",
+            models: [env?.GROQ_MODEL, ...GROQ_MODELS].filter(Boolean),
+            messages: [{
+                role: "user",
+                content: `Rewrite the answer below, applying the reviewer's correction. Keep the same voice and length. No preface, no mention of corrections.
+
+Original:
+${result.reply}
+
+Correction:
+${fix}
+
+Rewritten answer:`
+            }],
+            temperature: 0.3,
+            timeoutMs: 4000
+        });
+        const polished = (merged?.text || "").trim();
+        if (polished && polished.length > 20) {
+            return { ...result, reply: polished, reflected: true };
+        }
+    } catch (err) {
+        console.warn("reflectOnThinkingAnswer non-fatal error:", err.message);
+    }
+    return result;
+}
+
+// Intent heuristic: lets us pick a warmer temperature for chat/emotional messages
+// and keep deterministic settings for factual/financial ones. Fast regex, no network hop.
+function classifyChatIntent(query) {
+    if (!query || typeof query !== "string") return "factual";
+    const q = query.toLowerCase();
+    if (/\b(sad|tired|exhausted|lonely|angry|stressed|depressed|hate|love|miss|scared|worried|anxious|happy|excited|fight|broke up|heart|feeling|feel like|អស់កម្លាំង|សោកសៅ|ក្តៅ|ក្រៀមក្រំ)\b/.test(q)) return "emotional";
+    if (/\b(joke|funny|laugh|story|poem|chat|talk to me|how are you|who are you|bored|opinion|hey|hi|hello|yo|sup|good morning|good night|សួស្តី|អរគុណ)\b/.test(q)) return "smalltalk";
+    if (/\b(\$|usd|khr|budget|rent|salary|spend|expense|income|loan|lend|debt|balance|runway|afford|how much|រៀល|ដុល្លារ)\b/.test(q)) return "factual";
+    return "factual";
+}
+
+function temperatureForIntent(intent, isThinking) {
+    if (isThinking) return 0.35;
+    if (intent === "emotional") return 0.75;
+    if (intent === "smalltalk") return 0.8;
+    return 0.55;
+}
+
 export async function askAiCopilot(env, userQuery, context) {
     const deadlineAt = Date.now() + (context?.isThinking === true ? COPILOT_THINKING_DEADLINE_MS : COPILOT_DEADLINE_MS);
+    const chatIntent = classifyChatIntent(userQuery);
+    const chatTemperature = temperatureForIntent(chatIntent, context?.isThinking === true);
     let liveWebContext = "";
     if (env?.TAVILY_API_KEY || env?.GEMINI_API_KEY) {
         const contextualTarget = contextualizeQuery(userQuery, context?.chatHistory);
@@ -1566,7 +1708,7 @@ export async function askAiCopilot(env, userQuery, context) {
                 apiKey: env.GROQ_API_KEY,
                 baseUrl: "https://api.groq.com/openai/v1",
                 models: [env?.GROQ_MODEL, ...GROQ_MODELS].filter(Boolean),
-                temperature: 0.55,
+                temperature: chatTemperature,
                 jsonMode: true,
                 timeoutMs: 3500,
                 deadlineAt
@@ -1627,8 +1769,7 @@ export async function askAiCopilot(env, userQuery, context) {
                 ...GEMINI_THINKING_MODELS
             ].filter(Boolean)));
             timeoutMs = 3500;
-            const isCreativeQuery = /\b(joke|funny|laugh|story|say anything|chat|talk to me|how are you|who are you|bored|poem|quote|opinion)\b/i.test(userQuery);
-            temperature = isCreativeQuery ? 0.85 : 0.65;
+            temperature = chatTemperature;
         }
 
         const contents = buildGeminiContents(context?.chatHistory || [], userQuery);

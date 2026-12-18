@@ -12,6 +12,7 @@ import { sendDailyScheduledBriefings } from "./modules/copilot/briefing.js";
 import { sendMessage, answerCallback, syncBotCommands } from "./services/telegram.js";
 import { isUserAuthorizedAsync } from "./config/constants.js";
 import { getExchangeRate, syncExchangeRate } from "./services/exchange_rate.js";
+import { extractAndSaveDailyFacts } from "./services/ai.js";
 import { notifyOwnerOfError } from "./services/alerts.js";
 
 let dashboardEtag = null;
@@ -230,6 +231,21 @@ export default {
                     // Monday Weekly Spending Report
                     if (now.getUTCDay() === 1) {
                         await sendWeeklyScheduledReports(env);
+                    }
+
+                    // Nightly long-term memory sweep: extract durable facts from recent chat
+                    try {
+                        const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+                        const { results: activeUsers } = await env.DB.prepare(
+                            `SELECT DISTINCT user_id FROM chat_history WHERE created_at >= ?`
+                        ).bind(sevenDaysAgo).all();
+                        for (const row of activeUsers || []) {
+                            if (row?.user_id) {
+                                await extractAndSaveDailyFacts(env, String(row.user_id)).catch(() => {});
+                            }
+                        }
+                    } catch (factErr) {
+                        console.warn("Daily fact sweep non-fatal error:", factErr.message);
                     }
 
                     // Daily automated database hygiene & TTL pruning
