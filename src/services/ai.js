@@ -1605,7 +1605,7 @@ export function classifyAnswerShape(query) {
     if (/\b(hey|hi|hello|yo|sup|good (morning|night|afternoon|evening)|how are you|who are you|joke|funny|សួស្តី|អរគុណ)\b/.test(q)) return "chat";
     if (/\bvs\b|\b(versus|difference between|compare|comparison|pros and cons|which is better|which one is better)\b/.test(q)) return "compare";
     if (/\b(should i|which should|is it worth|can i afford|pick between|recommend me|better to)\b/.test(q)) return "decide";
-    if (/\b(plan (my|the|a)|roadmap|schedule (my|the)|how do i get to|how (should|do) i build|step by step|break it down)\b/.test(q)) return "plan";
+    if (/\b(plan (my|the|a)|roadmap|schedule (my|the)|how do i get to|how (should|do) i build|step by step|break it down|best practice|best practices|tips (for|to)|advice (for|on)|things to know|guide to|how to prepare|what to (know|bring|pack|do) (before|in|when))\b/.test(q)) return "plan";
     if (/\b(explain|what is|what are|how does|how do|describe|define|tell me about|walk me through)\b/.test(q)) return "explain";
     return "factual";
 }
@@ -1618,7 +1618,7 @@ export function shapeInstructionForShape(shape) {
 - Soft cap: ~120 words.`,
         compare: `SHAPE — COMPARE:
 - Open with ONE headline sentence that captures the core difference.
-- Then 4–7 single-line bullets, one per axis, in this exact format:
+- Then 4–7 single-line bullets, each STARTING with the literal "•" character (not "-" or "*"), in this exact format:
     • *<Axis>* — <left side> vs <right side>
   (e.g. "• *First-load speed* — SSR fast vs CSR slower")
 - Keep each side a short phrase, not a sentence. Same axes on both sides.
@@ -1627,14 +1627,17 @@ export function shapeInstructionForShape(shape) {
 - Soft cap: ~150 words.`,
         decide: `SHAPE — DECIDE:
 - Open with the recommendation in one line ("Buy the course, not the iPhone.").
-- Then 2–4 short bullets: strongest reasons and the key trade-off.
+- Then 2–4 bullets, each STARTING with the literal "•" character (not "-" or "*"): strongest reasons and the key trade-off.
 - End with the one condition that would flip the pick.
 - Soft cap: ~200 words.`,
         plan: `SHAPE — PLAN:
-- Open with the goal and an honest verdict (realistic / tight / needs a change).
-- Then a short ordered list of steps, each one line.
-- Name the constraints you honored (budget, time, commitments from memory).
-- Soft cap: ~300 words.`,
+- Open with ONE short line: the goal and an honest verdict (realistic / tight / needs a change), or just "Here's the shortlist:" if the user asked for tips.
+- Then 4–8 bullets, each STARTING with the literal "•" character (not "-" or "*"), in this format:
+    • *<Label>* — <one-line body>
+  (e.g. "• *Cash* — USD for hotels, KHR for tuk-tuks and markets")
+- One line per bullet. No sub-paragraphs under a bullet. Bold only the label.
+- END at the last bullet. Do NOT append a trailing paragraph of extra advice or memory recall ("since you mentioned…"). If memory is relevant, fold it INTO the bullets.
+- Soft cap: ~250 words.`,
         chat: `SHAPE — CHAT:
 - 1–2 natural sentences. No structure, no bullets, no headers.`,
         emotional: `SHAPE — EMOTIONAL:
