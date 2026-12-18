@@ -1618,9 +1618,12 @@ export function shapeInstructionForShape(shape) {
 - Soft cap: ~120 words.`,
         compare: `SHAPE — COMPARE:
 - Open with ONE headline sentence that captures the core difference.
-- Then a 2-column bullet layout OR a compact Markdown table — whichever reads faster on mobile.
-- Keep each row a short phrase, not a sentence. Compare the SAME axes on each side.
-- No long paragraphs. No recommendation unless the user asked which to pick.
+- Then 4–7 single-line bullets, one per axis, in this exact format:
+    • *<Axis>* — <left side> vs <right side>
+  (e.g. "• *First-load speed* — SSR fast vs CSR slower")
+- Keep each side a short phrase, not a sentence. Same axes on both sides.
+- Do NOT use Markdown tables (pipes and dashes) — Telegram does not render them; they appear as raw text.
+- Do NOT use long paragraphs. No recommendation unless the user asked which to pick.
 - Soft cap: ~150 words.`,
         decide: `SHAPE — DECIDE:
 - Open with the recommendation in one line ("Buy the course, not the iPhone.").
