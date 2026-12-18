@@ -153,8 +153,8 @@ describe("F.R.I.D.A.Y. Tactical Assistant Engine", () => {
             expect(prompt).toContain("F.R.I.D.A.Y.");
             expect(prompt).toContain("Boss");
             expect(prompt).toContain("Financial Defense");
-            expect(prompt).toContain("ANSWER ONLY WHAT BOSS ASKS — GET STRAIGHT TO THE POINT");
-            expect(prompt).toContain("SHORT, CLEAN, PROFESSIONAL, and EASY TO UNDERSTAND");
+            expect(prompt).toContain("Match Boss's tone and length");
+            expect(prompt).toContain("1–2 natural sentences");
         });
 
         it("extractGeminiCandidateText should extract text correctly and ignore thought parts", () => {
