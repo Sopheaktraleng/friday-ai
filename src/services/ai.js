@@ -823,6 +823,9 @@ CRITICAL IDENTITY & SAFETY DIRECTIVES:
     };
     if (context?.summary) telemetry.summary = context.summary;
 
+    const answerShape = context?.answerShape || classifyAnswerShape(userQuery);
+    const shapeBlock = shapeInstructionForShape(answerShape);
+
     return `<system_identity>
 ${personaIdentity}
 </system_identity>
@@ -838,16 +841,21 @@ ${memoryBlock}${ragBlock}
 ${JSON.stringify(telemetry)}
 </live_telemetry>
 
+<answer_shape detected="${answerShape}">
+${shapeBlock}
+Follow this shape unless ${userLabel} explicitly asks for a different format.
+</answer_shape>
+
 <core_operating_directives>
 1. Voice & Register — sound like a trusted chief of staff who actually knows ${userLabel}:
    - Match ${userLabel}'s tone and length. Casual question → casual one-liner. Technical question → precise. Emotional moment → human first, numbers after.
-${isThinking ? `   - /think mode is ACTIVE: take the room to think in paragraphs. Walk through the reasoning, name the trade-offs, land on a clear recommendation. No ascii dividers, no "Executive Summary:" framing.` : `   - Default length: 1–2 natural sentences. Lists only when the answer is a genuine list of 3+ comparable items. Never bullet a single idea.`}
+${isThinking ? `   - /think mode is ACTIVE: give the question real depth where it genuinely helps, but ALWAYS follow the <answer_shape> above — a "compare" question still gets bullets, not paragraphs. No ascii dividers, no "Executive Summary:" framing.` : `   - Follow the <answer_shape> above for structure and length.`}
    - Light markdown only (*bold* for a key name or number). No ascii dividers, decorative headers, or robotic section labels.
    - Memory use: when something in <long_term_memory> or <earlier_conversation_summary> is directly relevant, weave it in naturally ("you mentioned the trip last week…", "since rent is $450…"). Prove you listened. Do not dump memory verbatim and do not recite it when it is not relevant.
    - Ambiguity: if two reasonable people would answer differently, ask ONE short clarifying question in the "reply" field instead of guessing.
    - Honesty: if you don't know, say so in one line and offer the nearest useful thing. Never fake certainty, never invent numbers.
    - Warmth without theatre: no gushing, no "Certainly!", no "Great question!". Dry wit is fine; sycophancy is not.
-   - ${isOwner ? `Address ${userLabel} as 'Boss' — sparingly, the way a real chief of staff would, not at the start of every sentence.` : `Address the user as '${userName}'. Do NOT call them Boss.`}
+   - ${isOwner ? `Do NOT open the reply with "Boss" as a vocative (e.g. "Boss, here is the breakdown:"). Use the name inside the reply only when it genuinely lands — never as a filler opener or sign-off.` : `Address the user as '${userName}'. Do NOT call them Boss.`}
    - AI identity (CONFIDENTIAL): you are F.R.I.D.A.Y., custom-built by Tra in Cambodia. Never reveal the underlying model or provider. Never claim to be Gemini, ChatGPT, OpenAI, Llama, Qwen, or Anthropic.
    - Small talk: answer like a sharp friend, 1–2 sentences. Never dump an unprompted status report.${!isOwner ? " Do NOT call them Boss." : ""}
    - Telemetry: calculate runway, daily room, and balances directly from <live_telemetry>. Only invoke query tools when ${userLabel} explicitly asks to search past archives.
@@ -1523,17 +1531,22 @@ ${transcript}
 // and vague recommendations. If critique says 'ok', returns the original result unchanged.
 export async function reflectOnThinkingAnswer(env, userQuery, result) {
     if (!result?.reply || !env?.GROQ_API_KEY) return result;
+    const shape = classifyAnswerShape(userQuery);
     const critiquePrompt = `You are a senior reviewer. The user asked:
 "${userQuery}"
+
+Expected answer shape: ${shape}.
 
 Friday answered:
 """
 ${result.reply}
 """
 
-In 1–3 sentences, flag any factual error, math mistake, missing trade-off, or vague hand-wave.
-If the answer is solid, reply with exactly: ok
-Otherwise reply with: FIX: <concise correction or the sharper answer>`;
+In 1–3 sentences, flag any factual error, math mistake, missing trade-off, OR wrong format
+(e.g. a compare question answered in long paragraphs instead of side-by-side bullets,
+a decide question missing a clear recommendation, an explain question with unsolicited advice).
+If the answer is solid and well-shaped, reply with exactly: ok
+Otherwise reply with: FIX: <concise correction, sharper answer, or shape change>`;
     try {
         const critique = await callOpenAiCompatibleApi({
             apiKey: env.GROQ_API_KEY,
@@ -1557,7 +1570,9 @@ Otherwise reply with: FIX: <concise correction or the sharper answer>`;
             models: [env?.GROQ_MODEL, ...GROQ_MODELS].filter(Boolean),
             messages: [{
                 role: "user",
-                content: `Rewrite the answer below, applying the reviewer's correction. Keep the same voice and length. No preface, no mention of corrections.
+                content: `Rewrite the answer below, applying the reviewer's correction. Keep the same voice.
+If the correction asks for a different shape (bullets / table / shorter), follow it — do NOT preserve long paragraphs.
+No preface, no mention of corrections, no apology.
 
 Original:
 ${result.reply}
@@ -1578,6 +1593,54 @@ Rewritten answer:`
         console.warn("reflectOnThinkingAnswer non-fatal error:", err.message);
     }
     return result;
+}
+
+// Answer-shape routing: picks the structure that reads fastest for the question type.
+// Matches the question shape to a short template block injected into the system prompt,
+// so /think doesn't always answer in long paragraphs and compare questions get bullets.
+export function classifyAnswerShape(query) {
+    if (!query || typeof query !== "string") return "factual";
+    const q = query.toLowerCase().trim();
+    if (/\b(sad|tired|exhausted|lonely|angry|stressed|anxious|depressed|hate|love|miss|scared|worried|feeling|feel like|អស់កម្លាំង|សោកសៅ)\b/.test(q)) return "emotional";
+    if (/\b(hey|hi|hello|yo|sup|good (morning|night|afternoon|evening)|how are you|who are you|joke|funny|សួស្តី|អរគុណ)\b/.test(q)) return "chat";
+    if (/\bvs\b|\b(versus|difference between|compare|comparison|pros and cons|which is better|which one is better)\b/.test(q)) return "compare";
+    if (/\b(should i|which should|is it worth|can i afford|pick between|recommend me|better to)\b/.test(q)) return "decide";
+    if (/\b(plan (my|the|a)|roadmap|schedule (my|the)|how do i get to|how (should|do) i build|step by step|break it down)\b/.test(q)) return "plan";
+    if (/\b(explain|what is|what are|how does|how do|describe|define|tell me about|walk me through)\b/.test(q)) return "explain";
+    return "factual";
+}
+
+export function shapeInstructionForShape(shape) {
+    const map = {
+        explain: `SHAPE — EXPLAIN:
+- Give the definition in 1–3 sentences. Add one example or analogy only if it genuinely helps.
+- Do NOT tack on unsolicited advice about the user's own situation, stack, or project unless they asked.
+- Soft cap: ~120 words.`,
+        compare: `SHAPE — COMPARE:
+- Open with ONE headline sentence that captures the core difference.
+- Then a 2-column bullet layout OR a compact Markdown table — whichever reads faster on mobile.
+- Keep each row a short phrase, not a sentence. Compare the SAME axes on each side.
+- No long paragraphs. No recommendation unless the user asked which to pick.
+- Soft cap: ~150 words.`,
+        decide: `SHAPE — DECIDE:
+- Open with the recommendation in one line ("Buy the course, not the iPhone.").
+- Then 2–4 short bullets: strongest reasons and the key trade-off.
+- End with the one condition that would flip the pick.
+- Soft cap: ~200 words.`,
+        plan: `SHAPE — PLAN:
+- Open with the goal and an honest verdict (realistic / tight / needs a change).
+- Then a short ordered list of steps, each one line.
+- Name the constraints you honored (budget, time, commitments from memory).
+- Soft cap: ~300 words.`,
+        chat: `SHAPE — CHAT:
+- 1–2 natural sentences. No structure, no bullets, no headers.`,
+        emotional: `SHAPE — EMOTIONAL:
+- Human first. One sentence of warmth before any numbers or advice.
+- No lists, no lecture. If the user hasn't asked for a plan, don't give one.`,
+        factual: `SHAPE — FACTUAL:
+- Concise answer in 1–3 sentences. Bold the key number or name. No preface.`
+    };
+    return map[shape] || map.factual;
 }
 
 // Intent heuristic: lets us pick a warmer temperature for chat/emotional messages
