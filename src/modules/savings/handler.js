@@ -1,8 +1,8 @@
 import { isUserAuthorizedAsync } from "../../config/constants.js";
 import { sendMessage, safeEditOrSendMessage } from "../../services/telegram.js";
-import { capitalize } from "../../utils/format.js";
+import { capitalize, formatMoney } from "../../utils/format.js";
 import { today, monthPrefix } from "../../utils/time.js";
-import { parseDateAndNote, formatDebtMoney, formatDebtDisplayDate } from "../finance/debts.js";
+import { parseDateAndNote, formatDebtDisplayDate } from "../finance/debts.js";
 
 // Plain chat only recognises parents, so "gave my brother 5$" stays a normal expense; /save accepts any name
 const KEEPERS = {
@@ -13,7 +13,12 @@ const KEEPER_WORDS = Object.keys(KEEPERS).join("|");
 
 const esc = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const ordinal = (n) => `${n}${n >= 11 && n <= 13 ? "th" : { 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th"}`;
-const button = (text, callback_data) => [{ text, callback_data }];
+const money = (amount, currency) => {
+    const value = Math.abs(amount);
+    return currency === "USD" ? `$${formatMoney(value, Number.isInteger(value) ? 0 : 2)}` : `${formatMoney(value, 0)} ៛`;
+};
+const button = (text, callback_data) => ({ text, callback_data });
+const VIEW = button("📋 View savings", "sav_list");
 const html = (rows = []) => ({ parse_mode: "HTML", reply_markup: { inline_keyboard: rows } });
 
 /**
@@ -67,39 +72,71 @@ export function parseSavings(input, isCommand = false) {
     return { person, amount: takenBack ? -amount : amount, currency, date, note: note?.slice(0, 100) || null, monthly, day };
 }
 
-async function sendSavingsOverview(env, chatId, userId) {
+async function sendSavingsOverview(env, chatId, userId, messageId = null) {
     const [totals, recent, plans] = await Promise.all([
         env.DB.prepare(
             `SELECT person, currency, SUM(amount) AS total, SUM(MAX(amount, 0)) AS saved, SUM(MIN(amount, 0)) AS taken
              FROM savings WHERE user_id = ? GROUP BY person, currency ORDER BY person`
         ).bind(userId).all(),
-        env.DB.prepare("SELECT person, amount, currency, date, note FROM savings WHERE user_id = ? ORDER BY date DESC, id DESC LIMIT 10").bind(userId).all(),
+        env.DB.prepare("SELECT person, amount, currency, date, note FROM savings WHERE user_id = ? ORDER BY date DESC, id DESC LIMIT 8").bind(userId).all(),
         env.DB.prepare("SELECT id, person, amount, currency, day FROM savings_plans WHERE user_id = ? ORDER BY day").bind(userId).all()
     ]);
+    if (totals.results.length === 0 && plans.results.length === 0) return sendSavingsHelp(env, chatId, messageId, false);
 
-    const sections = ["🏦 <b>Savings kept for you</b>\n<i>Separate from your expenses and balance</i>"];
-    if (totals.results.length > 0) {
-        sections.push("<b>To get back</b>\n" + totals.results.map(t =>
-            `• <b>${esc(t.person)}</b>: ${formatDebtMoney(t.total, t.currency)}${t.taken < 0 ? ` (saved ${formatDebtMoney(t.saved, t.currency)}, took back ${formatDebtMoney(-t.taken, t.currency)})` : ""}`).join("\n"));
-        sections.push("<b>Latest</b>\n" + recent.results.map(g =>
-            `• ${formatDebtDisplayDate(g.date)}: ${esc(g.person)} ${g.amount < 0 ? "−" : "+"}${formatDebtMoney(Math.abs(g.amount), g.currency)}${g.note ? ` (${esc(g.note)})` : ""}`).join("\n"));
-    } else {
-        sections.push("Nothing recorded yet.");
+    const sections = ["🏦 <b>My savings</b>"];
+    for (const t of totals.results) {
+        const detail = t.taken < 0 ? `\nSaved ${money(t.saved, t.currency)} · Took back ${money(t.taken, t.currency)}` : "";
+        sections.push(`${esc(t.person)}: <b>${money(t.total, t.currency)}</b>${detail}`);
     }
     if (plans.results.length > 0) {
-        sections.push("<b>Every month</b>\n" + plans.results.map(p =>
-            `• ${esc(p.person)} ${formatDebtMoney(p.amount, p.currency)} on the ${ordinal(p.day)}`).join("\n"));
+        sections.push("🔁 <b>Monthly</b>\n" + plans.results.map(p => `${esc(p.person)}: ${money(p.amount, p.currency)} on the ${ordinal(p.day)}`).join("\n"));
     }
-    sections.push("Save: <code>gave mother 200$</code>\nTake back: <code>got back 100$ from mother</code>\nMonthly: <code>give mother 200$ every month on the 1st</code>\nAnyone else: <code>/save 50 Dara</code>");
-    await sendMessage(env, chatId, sections.join("\n\n"),
-        html(plans.results.map(p => button(`🛑 Stop monthly ${p.person}`, `sav_stop:${p.id}`))));
+    if (recent.results.length > 0) {
+        // Fixed-width columns; the name is only needed when more than one person keeps savings
+        const showName = new Set(totals.results.map(t => t.person)).size > 1;
+        const lines = recent.results.map(e => [
+            formatDebtDisplayDate(e.date).padEnd(12),
+            `${e.amount < 0 ? "−" : "+"}${money(e.amount, e.currency)}`.padEnd(10),
+            showName ? e.person : "", e.note || ""
+        ].filter(Boolean).join(" ").trimEnd());
+        sections.push(`🕘 <b>History</b>\n<pre>${esc(lines.join("\n"))}</pre>`);
+    }
+    await safeEditOrSendMessage(env, chatId, messageId, sections.join("\n\n"), html([
+        ...plans.results.map(p => [button(`🛑 Stop monthly: ${p.person}`, `sav_stop:${p.id}`)]),
+        [button("❔ How to use", "sav_help")]
+    ]));
+}
+
+async function sendSavingsHelp(env, chatId, messageId, hasSavings = true) {
+    await safeEditOrSendMessage(env, chatId, messageId, [
+        "🏦 <b>Savings</b>\nMoney someone keeps for you.",
+        "<b>Save</b>\n<code>gave mother 200$</code>",
+        "<b>Take back</b>\n<code>got back 100$ from mother</code>",
+        "<b>Every month</b>\n<code>give mother 200$ every month on the 1st</code>",
+        "<b>Someone else</b>\n<code>/save 50 Dara</code>"
+    ].join("\n\n"), html(hasSavings ? [[VIEW]] : []));
+}
+
+async function getHeld(db, userId, person, currency) {
+    const { held } = await db.prepare(
+        "SELECT COALESCE(SUM(amount), 0) AS held FROM savings WHERE user_id = ? AND person = ? AND currency = ?"
+    ).bind(userId, person, currency).first();
+    return Math.round(held * 100) / 100;
+}
+
+async function sendReceipt(env, chatId, userId, row, messageId = null) {
+    const held = await getHeld(env.DB, userId, row.person, row.currency);
+    await safeEditOrSendMessage(env, chatId, messageId, [
+        `${row.amount < 0 ? "💵 <b>Took back" : "🏦 <b>Saved"} ${money(row.amount, row.currency)}</b>`,
+        [esc(row.person), formatDebtDisplayDate(row.date), row.note && esc(row.note)].filter(Boolean).join(" · "),
+        `\nTotal: <b>${money(held, row.currency)}</b>`
+    ].join("\n"), html([[button("🗑 Undo", `sav_del:${row.id}`), VIEW]]));
 }
 
 /** Handles a parsed saving; null (an unreadable /save command) and { show } open the overview. */
 export async function handleSavings(env, chatId, userId, saving) {
     if (!saving || saving.show) return sendSavingsOverview(env, chatId, userId);
     const { person, amount, currency, date, note, monthly, day } = saving;
-    const money = formatDebtMoney(Math.abs(amount), currency);
 
     if (monthly) {
         // A due day that already passed this month starts next month; "Log this month" covers the current one
@@ -111,57 +148,54 @@ export async function handleSavings(env, chatId, userId, saving) {
              RETURNING id`
         ).bind(userId, person, amount, currency, day, lastPrompt).first();
         await sendMessage(env, chatId,
-            `🔁 <b>${esc(person)}: ${money} every month</b>\n\nI'll ask you on the ${ordinal(day)} at 8:00 AM. It's only recorded when you confirm.`,
+            `🔁 <b>${money(amount, currency)} every month</b>\n${esc(person)} · on the ${ordinal(day)}\n\nI'll ask you at 8:00 AM before saving it.`,
             html([
-                button("✅ Log this month now", `sav_log:${plan.id}:${monthPrefix()}`),
-                button("🛑 Stop monthly", `sav_stop:${plan.id}`)
+                [button("✅ Save this month now", `sav_log:${plan.id}:${monthPrefix()}`)],
+                [button("🛑 Stop monthly", `sav_stop:${plan.id}`)]
             ]));
         return;
     }
 
-    const { held } = await env.DB.prepare(
-        "SELECT COALESCE(SUM(amount), 0) AS held FROM savings WHERE user_id = ? AND person = ? AND currency = ?"
-    ).bind(userId, person, currency).first();
-    const newTotal = Math.round((held + amount) * 100) / 100;
-    if (amount < 0 && newTotal < 0) {
-        await sendMessage(env, chatId,
-            `⚠️ Not recorded. ${esc(person)} is keeping ${formatDebtMoney(held, currency)}, so you can't take back ${money}.\n\nIf an earlier payment is missing, add it first: <code>/save 200 ${esc(person)} on 1st nov</code>`,
-            html([button("📋 All savings", "sav_list")]));
-        return;
+    if (amount < 0) {
+        const held = await getHeld(env.DB, userId, person, currency);
+        if (held + amount < -0.001) {
+            await sendMessage(env, chatId,
+                `⚠️ <b>Not saved</b>\n${esc(person)} is keeping ${money(held, currency)}, less than ${money(amount, currency)}.\n\nMissing an older payment? Add it first:\n<code>/save 200 ${esc(person)} on 1st nov</code>`,
+                html([[VIEW]]));
+            return;
+        }
     }
 
     const row = await env.DB.prepare(
-        "INSERT INTO savings (user_id, person, amount, currency, date, note) VALUES (?, ?, ?, ?, ?, ?) RETURNING id"
+        "INSERT INTO savings (user_id, person, amount, currency, date, note) VALUES (?, ?, ?, ?, ?, ?) RETURNING *"
     ).bind(userId, person, amount, currency, date, note).first();
-    await sendMessage(env, chatId,
-        `${amount < 0 ? `💵 <b>Took back ${money} from ${esc(person)}</b>` : `🏦 <b>Saved ${money} with ${esc(person)}</b>`}\n${formatDebtDisplayDate(date)}${note ? ` • ${esc(note)}` : ""}\n\nTo get back: <b>${formatDebtMoney(newTotal, currency)}</b>\n<i>Not counted in your expenses.</i>`,
-        html([[...button("🗑 Remove", `sav_del:${row.id}`), ...button("📋 All savings", "sav_list")]]));
+    await sendReceipt(env, chatId, userId, row);
 }
 
 export async function handleSavingsCallback(env, chatId, userId, data, messageId) {
     const [action, id, month] = data.split(":");
-    const reply = (text, rows) => safeEditOrSendMessage(env, chatId, messageId, text, html(rows));
-    const listRow = button("📋 All savings", "sav_list");
+    const reply = (text) => safeEditOrSendMessage(env, chatId, messageId, text, html([[VIEW]]));
 
-    if (action === "sav_list") return sendSavingsOverview(env, chatId, userId);
-    if (action === "sav_skip") return reply("⏭ Skipped this month. Nothing was recorded.", [listRow]);
+    if (action === "sav_list") return sendSavingsOverview(env, chatId, userId, messageId);
+    if (action === "sav_help") return sendSavingsHelp(env, chatId, messageId);
+    if (action === "sav_skip") return reply("⏭ Skipped this month");
     if (action === "sav_del") {
         await env.DB.prepare("DELETE FROM savings WHERE id = ? AND user_id = ?").bind(id, userId).run();
-        return reply("🗑 Removed from your savings record.", [listRow]);
+        return reply("🗑 Removed");
     }
     if (action === "sav_stop") {
         await env.DB.prepare("DELETE FROM savings_plans WHERE id = ? AND user_id = ?").bind(id, userId).run();
-        return reply("🛑 Monthly saving stopped. Past records are kept.", [listRow]);
+        return reply("🛑 <b>Monthly saving stopped</b>\nYour history is kept.");
     }
     if (action === "sav_log") {
         // UNIQUE(plan_id, plan_month) makes a second tap a no-op
-        const result = await env.DB.prepare(
+        const row = await env.DB.prepare(
             `INSERT OR IGNORE INTO savings (user_id, person, amount, currency, date, plan_id, plan_month)
-             SELECT user_id, person, amount, currency, ?, id, ? FROM savings_plans WHERE id = ? AND user_id = ?`
-        ).bind(today(), month, id, userId).run();
-        return reply(result.meta.changes > 0
-            ? "🏦 <b>Saved for this month.</b>\n<i>Not counted in your expenses.</i>"
-            : "Nothing new recorded: this month is already logged, or the monthly plan was stopped.", [listRow]);
+             SELECT user_id, person, amount, currency, ?, id, ? FROM savings_plans WHERE id = ? AND user_id = ?
+             RETURNING *`
+        ).bind(today(), month, id, userId).first();
+        if (row) return sendReceipt(env, chatId, userId, row, messageId);
+        return reply("Already saved this month, or the monthly plan was stopped.");
     }
 }
 
@@ -180,8 +214,8 @@ export async function sendDueSavingsPrompts(env) {
         try {
             if (!(await isUserAuthorizedAsync(env.DB, plan.user_id, env))) continue;
             await sendMessage(env, plan.user_id,
-                `🏦 <b>${esc(plan.person)}: ${formatDebtMoney(plan.amount, plan.currency)}</b>\n\nYour monthly saving is due. Did you hand it over?`,
-                html([[...button("✅ Yes, log it", `sav_log:${plan.id}:${thisMonth}`), ...button("⏭ Skip", "sav_skip")]]));
+                `🏦 <b>Monthly saving</b>\nDid you give ${esc(plan.person)} ${money(plan.amount, plan.currency)}?`,
+                html([[button("✅ Yes, save it", `sav_log:${plan.id}:${thisMonth}`), button("⏭ Skip", "sav_skip")]]));
             // Marked only after sending, so a failed message is retried the next day
             await env.DB.prepare("UPDATE savings_plans SET last_prompt_month = ? WHERE id = ?").bind(thisMonth, plan.id).run();
         } catch (err) {

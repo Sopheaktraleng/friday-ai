@@ -65,7 +65,7 @@ describe("Savings kept by someone", () => {
         expect(rows("expenses")).toEqual([]);
 
         await say("how much is my mother keeping for me?");
-        expect(last().text).toContain("<b>Mother</b>: $200.00");
+        expect(last().text).toContain("Mother: <b>$200</b>");
 
         await tap("sav_del:1", "111"); // not an authorized user
         expect(rows("savings")).toHaveLength(2);
@@ -76,12 +76,12 @@ describe("Savings kept by someone", () => {
     it("tracks what is left to get back and refuses to go below zero", async () => {
         await say("gave my mother 200$");
         await say("got back 50$ from mother");
-        expect(last().text).toContain("To get back: <b>$150.00</b>");
+        expect(last().text).toContain("Total: <b>$150</b>");
         await say("/save back 500 mother");
-        expect(last().text).toContain("Not recorded");
+        expect(last().text).toContain("Not saved");
         expect(rows("savings").map(s => s.amount)).toEqual([200, -50]);
         await say("/save");
-        expect(last().text).toContain("<b>Mother</b>: $150.00 (saved $200.00, took back $50.00)");
+        expect(last().text).toContain("Mother: <b>$150</b>\nSaved $200 · Took back $50");
         expect(rows("expenses")).toEqual([]);
     });
 
@@ -113,7 +113,7 @@ describe("Savings kept by someone", () => {
 
         at("2027-02-28");
         await sendDueSavingsPrompts(env);
-        expect(last().text).toContain("due");
+        expect(last().text).toContain("Did you give Mother $200?");
 
         await tap("sav_stop:1");
         at("2027-03-31");
