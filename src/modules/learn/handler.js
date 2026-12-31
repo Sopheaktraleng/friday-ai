@@ -83,7 +83,19 @@ export function lessonToHtml(text) {
         if (i % 2 === 0) return part.replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
         if (part.startsWith("```")) return `<pre>${part.slice(3, -3).replace(/^\w*\n/, "")}</pre>`;
         return `<code>${part.slice(1, -1)}</code>`;
-    }).join("");
+    }).join("").replace(/\n<\/pre>\n?/g, "</pre>\n");
+}
+
+/** Lays the lesson out in fixed sections, so it reads the same however the model writes. */
+function buildLessonBody({ summary, points, why, code, example, mistake }) {
+    const snippet = typeof code === "string" ? code.replace(/```\w*/g, "").trim().slice(0, 600) : "";
+    return [
+        `💡 **In short**\n${summary.slice(0, 400)}`,
+        `🔑 **Key points**\n${points.slice(0, 5).map(p => `• ${p.replace(/^[•*-]\s+/, "").slice(0, 200)}`).join("\n")}`,
+        `🎯 **Why it matters**\n${why.slice(0, 300)}`,
+        `🧪 **Example**\n${snippet ? `\`\`\`\n${snippet}\n\`\`\`\n` : ""}${example.slice(0, 400)}`,
+        `⚠️ **Common mistake**\n${mistake.slice(0, 300)}`
+    ].join("\n\n");
 }
 
 /** Validates the model's JSON and places the correct option at a random position. */
@@ -94,15 +106,16 @@ export function parseLesson(raw) {
     } catch (_) {
         return null;
     }
-    const { lesson, question, correct, wrong, explanation } = data || {};
-    const texts = [lesson, question, correct, explanation, ...(Array.isArray(wrong) ? wrong : [])];
-    if (texts.length !== 7 || !texts.every(t => typeof t === "string" && t.trim())) return null;
+    const { summary, points, why, example, mistake, question, correct, wrong, explanation } = data || {};
+    if (!Array.isArray(points) || points.length === 0 || !Array.isArray(wrong) || wrong.length !== 3) return null;
+    const texts = [summary, ...points, why, example, mistake, question, correct, ...wrong, explanation];
+    if (!texts.every(t => typeof t === "string" && t.trim())) return null;
     if (new Set([correct, ...wrong]).size !== 4) return null;
 
     const answer = Math.floor(Math.random() * 4);
     const options = wrong.map(o => o.slice(0, 150));
     options.splice(answer, 0, correct.slice(0, 150));
-    return { lesson: lesson.slice(0, 2500), question: question.slice(0, 400), options, answer, explanation: explanation.slice(0, 800) };
+    return { lesson: buildLessonBody(data), question: question.slice(0, 400), options, answer, explanation: explanation.slice(0, 800) };
 }
 
 async function generateLesson(env, topic, lessonNumber) {
@@ -110,9 +123,15 @@ async function generateLesson(env, topic, lessonNumber) {
         {
             role: "system",
             content: `You are a senior engineer teaching a working developer. Use plain, simple English and explain jargon the first time you use it.
-Return JSON only: {"lesson": string, "question": string, "correct": string, "wrong": [string, string, string], "explanation": string}
-- lesson: under 220 words: what it is, why it matters at work, one concrete example (a command or short code when it fits), and one common mistake. Use **bold** for key terms, backticks for code, no headings or tables.
-- question: a practical scenario that the lesson lets the reader answer.
+Return JSON only: {"summary": string, "points": string[], "why": string, "code": string, "example": string, "mistake": string, "question": string, "correct": string, "wrong": [string, string, string], "explanation": string}
+- summary: 1 or 2 short sentences saying what it is.
+- points: 3 to 5 facts worth remembering, one idea each, under 15 words, written as "**term**: meaning" or "\`code\`: meaning".
+- why: 1 or 2 short sentences on why it matters at work.
+- code: a command or snippet of at most 8 short lines, without backticks. Use "" when code doesn't fit the topic.
+- example: 1 or 2 short sentences explaining the code, or a real work situation when there is no code.
+- mistake: one common mistake and what to do instead, in 1 or 2 short sentences.
+- In all text except code, use backticks for commands and values. No headings or tables.
+- question: a practical scenario that the lesson lets the reader answer, in at most 2 short sentences.
 - correct: the one clearly correct option. wrong: three plausible but clearly incorrect options. Each under 15 words.
 - explanation: 1 to 3 sentences on why the correct option is right. Never refer to options by letter or position.
 - Only state facts you are sure of. Never invent commands or flags.`

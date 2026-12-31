@@ -5,7 +5,8 @@ import { lessonToHtml, parseLearnRequest, parseLesson } from "../src/modules/lea
 
 const OWNER = "849550186";
 const LESSON = {
-    lesson: "**Pods** run containers. Try `kubectl get my_pod`.",
+    summary: "**Pods** run containers.", points: ["`my_pod`: a name", "- **Node**: a machine"], why: "Uptime.",
+    code: "```bash\nkubectl get pods\n```", example: "Lists pods.", mistake: "Bare pods. Use a Deployment.",
     question: "Which one?", correct: "right", wrong: ["w1", "w2", "w3"], explanation: "Because."
 };
 
@@ -60,7 +61,7 @@ describe("Learning mode", () => {
 
     it("escapes HTML and keeps code intact", () => {
         expect(lessonToHtml("**a** <b> `x_y **z**`\n```bash\nls && pwd\n```"))
-            .toBe("<b>a</b> &lt;b&gt; <code>x_y **z**</code>\n<pre>ls &amp;&amp; pwd\n</pre>");
+            .toBe("<b>a</b> &lt;b&gt; <code>x_y **z**</code>\n<pre>ls &amp;&amp; pwd</pre>\n");
     });
 
     it("rejects malformed lessons and tracks the correct option after shuffling", () => {
@@ -69,6 +70,17 @@ describe("Learning mode", () => {
         expect(parseLesson(JSON.stringify({ ...LESSON, wrong: ["right", "w2", "w3"] }))).toBeNull();
         const parsed = parseLesson(JSON.stringify(LESSON));
         expect(parsed.options[parsed.answer]).toBe("right");
+    });
+
+    it("lays the lesson out in sections, with or without code", () => {
+        expect(lessonToHtml(parseLesson(JSON.stringify(LESSON)).lesson)).toBe([
+            "💡 <b>In short</b>\n<b>Pods</b> run containers.",
+            "🔑 <b>Key points</b>\n• <code>my_pod</code>: a name\n• <b>Node</b>: a machine",
+            "🎯 <b>Why it matters</b>\nUptime.",
+            "🧪 <b>Example</b>\n<pre>kubectl get pods</pre>\nLists pods.",
+            "⚠️ <b>Common mistake</b>\nBare pods. Use a Deployment."
+        ].join("\n\n"));
+        expect(parseLesson(JSON.stringify({ ...LESSON, code: "" })).lesson).toContain("🧪 **Example**\nLists pods.");
     });
 
     it("advances a track only after a correct answer", async () => {
