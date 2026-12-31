@@ -71,6 +71,7 @@ import {
 import { handleVoiceMessage } from "../modules/voice/handler.js";
 import { handleAiCopilotQuery, sendFridayTacticalBriefing } from "../modules/copilot/handler.js";
 import { handleLearnCommand, parseLearnRequest } from "../modules/learn/handler.js";
+import { handleSavings, parseSavings } from "../modules/savings/handler.js";
 import { enforceAiQuota } from "../services/ai_quota.js";
 
 export async function handleUndoLastTransaction(env, chatId, userId, filter = null, message = null) {
@@ -504,6 +505,18 @@ export async function handleMessage(message, env, origin) {
         }
         const query = text.replace(/^\/(ask|ai|copilot)(@\w+)?\s*/i, "").trim();
         await handleAiCopilotQuery(env, chatId, userId, query, message.from, null, message.isFromVoice || false);
+        return;
+    }
+
+    // Savings someone keeps for the user (/save, "gave my mother 200$"): kept apart from expenses, so it runs before expense parsing
+    const isSaveCommand = /^\/save(\s|$)/.test(text);
+    const saving = isSaveCommand ? parseSavings(text.slice(5), true) : text.startsWith("/") ? null : parseSavings(text);
+    if (isSaveCommand || saving) {
+        if (!checkFeature("Finance", "finance")) {
+            await sendFeatureRestricted(env, chatId, "Savings", message.from);
+            return;
+        }
+        await handleSavings(env, chatId, userId, saving);
         return;
     }
 

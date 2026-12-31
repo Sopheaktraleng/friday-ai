@@ -93,6 +93,7 @@ import {
 import { sendCustomReminderNotification } from "../modules/reminders/cron.js";
 import { handleAiCopilotQuery, sendFridayTacticalBriefing } from "../modules/copilot/handler.js";
 import { sendVoiceHelp } from "../modules/voice/handler.js";
+import { handleSavingsCallback } from "../modules/savings/handler.js";
 import { handleLearnCallback } from "../modules/learn/handler.js";
 
 /**
@@ -372,7 +373,8 @@ export async function handleCallback(callback, env, origin) {
         data.startsWith("relog_def:") ||
         data.startsWith("save_scan:") ||
         data.startsWith("discard_scan:") ||
-        data.startsWith("import_all_stmt:")
+        data.startsWith("import_all_stmt:") ||
+        data.startsWith("sav_")
     ) {
         if (!isBoss && !hasUserPermission("finance", guestUser)) {
             await answerCallback(env, callback.id, { text: "🔒 Finance is disabled for your guest account.", show_alert: true });
@@ -406,6 +408,11 @@ export async function handleCallback(callback, env, origin) {
             await answerCallback(env, callback.id, { text: "🔒 AI Dialog is disabled for your guest account.", show_alert: true });
             return;
         }
+    }
+
+    if (data.startsWith("sav_")) {
+        await handleSavingsCallback(env, chatId, userId, data, messageId);
+        return;
     }
 
     if (data.startsWith("learn_")) {

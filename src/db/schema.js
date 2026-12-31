@@ -137,6 +137,29 @@ const TABLE_SCHEMAS = [
         repayment_id INTEGER,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES authorized_users(user_id) ON DELETE CASCADE
+    );`,
+    `CREATE TABLE IF NOT EXISTS savings_plans (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        person TEXT NOT NULL,
+        amount REAL NOT NULL CHECK (amount > 0),
+        currency TEXT NOT NULL CHECK (currency IN ('USD', 'KHR')),
+        day INTEGER NOT NULL CHECK (day BETWEEN 1 AND 31),
+        last_prompt_month TEXT NOT NULL DEFAULT '',
+        UNIQUE (user_id, person)
+    );`,
+    `CREATE TABLE IF NOT EXISTS savings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        person TEXT NOT NULL,
+        amount REAL NOT NULL CHECK (amount <> 0),
+        currency TEXT NOT NULL CHECK (currency IN ('USD', 'KHR')),
+        date TEXT NOT NULL,
+        note TEXT,
+        plan_id INTEGER,
+        plan_month TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (plan_id, plan_month)
     );`
 ];
 
@@ -179,7 +202,8 @@ export async function ensureTables(db) {
             "CREATE INDEX IF NOT EXISTS idx_broadcast_logs_date ON daily_broadcast_logs (date)",
             "CREATE INDEX IF NOT EXISTS idx_reminders_cleanup ON reminders (is_active, created_at)",
             "CREATE INDEX IF NOT EXISTS idx_authorized_users_status ON authorized_users (status)",
-            "CREATE INDEX IF NOT EXISTS idx_debts_user_status ON debts (user_id, status)"
+            "CREATE INDEX IF NOT EXISTS idx_debts_user_status ON debts (user_id, status)",
+            "CREATE INDEX IF NOT EXISTS idx_savings_user_date ON savings (user_id, date DESC)"
         ];
 
         for (const alterSql of alters) {

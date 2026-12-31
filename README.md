@@ -69,6 +69,7 @@ flowchart LR
 | `/summary` | `summary` | Monthly spending breakdown and category insights |
 | `/lend <amt> <person> [note]` | `bob borrow 25$ [date]` | Log a loan and deduct cashflow outflow |
 | `/debts` | `debts` | View outstanding loans with 1-tap settlement |
+| `/save [amt] [person]` | `gave mother 200$`, `got back 100$ from mother`, `give mother 200$ every month on the 1st` | Savings someone keeps for you, with the amount to get back and monthly prompts; never touches expenses |
 | `/export` | `export` | Export transaction history to CSV |
 | `/rate` | — | View official NBC USD ⇄ KHR exchange rate |
 | `/budget <amt>` | `/b 300 usd` | Set monthly spending threshold |

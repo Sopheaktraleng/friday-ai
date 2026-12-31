@@ -339,6 +339,7 @@ export async function sendHelpMessage(env, chatId, messageId = null, userId = nu
             `• \`/summary\` — Monthly spending breakdown`,
             `• \`/lend <amt> <person>\` — Log loan`,
             `• \`/debts\` — Active loans & settlement`,
+            `• \`/save\` — Savings your family keeps for you (not in expenses)`,
             `• \`/export\` — Export ledger to CSV`,
             `• \`/rate\` — NBC official exchange rate (USD ⇄ KHR)`,
             `• \`/settings\` — Currency toggle & monthly budget`,

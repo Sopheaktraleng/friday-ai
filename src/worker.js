@@ -6,6 +6,7 @@ import { today } from "./utils/time.js";
 import { handleApiRequest } from "./handlers/api.js";
 import { handleMessage } from "./handlers/message.js";
 import { handleCallback } from "./handlers/callback.js";
+import { sendDueSavingsPrompts } from "./modules/savings/handler.js";
 import { processDueReminders } from "./modules/reminders/cron.js";
 import { sendWeeklyScheduledReports } from "./modules/finance/views.js";
 import { sendDailyScheduledBriefings } from "./modules/copilot/briefing.js";
@@ -227,6 +228,11 @@ export default {
                     await syncExchangeRate(env).catch(e => console.error("Exchange rate sync failed:", e));
 
                     await sendDailyScheduledBriefings(env);
+
+                    await sendDueSavingsPrompts(env).catch(async e => {
+                        console.error("Savings prompts failed:", e);
+                        await notifyOwnerOfError(env, "cron: savings", e);
+                    });
 
                     // Monday Weekly Spending Report
                     if (now.getUTCDay() === 1) {
