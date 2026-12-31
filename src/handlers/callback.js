@@ -93,6 +93,7 @@ import {
 import { sendCustomReminderNotification } from "../modules/reminders/cron.js";
 import { handleAiCopilotQuery, sendFridayTacticalBriefing } from "../modules/copilot/handler.js";
 import { sendVoiceHelp } from "../modules/voice/handler.js";
+import { handleLearnCallback } from "../modules/learn/handler.js";
 
 /**
  * Dispatches all Telegram inline keyboard callback queries.
@@ -400,11 +401,16 @@ export async function handleCallback(callback, env, origin) {
         }
     }
 
-    if (data === "daily_briefing" || data === "friday_briefing" || data === "speak_status" || data === "copilot_help") {
+    if (data === "daily_briefing" || data === "friday_briefing" || data === "speak_status" || data === "copilot_help" || data.startsWith("learn_")) {
         if (!isBoss && !hasUserPermission("ai_dialog", guestUser)) {
             await answerCallback(env, callback.id, { text: "🔒 AI Dialog is disabled for your guest account.", show_alert: true });
             return;
         }
+    }
+
+    if (data.startsWith("learn_")) {
+        await handleLearnCallback(env, chatId, userId, data);
+        return;
     }
 
     // Main Hub, Finance Hub & Settings

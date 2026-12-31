@@ -70,6 +70,7 @@ import {
 } from "../modules/reminders/commands.js";
 import { handleVoiceMessage } from "../modules/voice/handler.js";
 import { handleAiCopilotQuery, sendFridayTacticalBriefing } from "../modules/copilot/handler.js";
+import { handleLearnCommand, parseLearnRequest } from "../modules/learn/handler.js";
 import { enforceAiQuota } from "../services/ai_quota.js";
 
 export async function handleUndoLastTransaction(env, chatId, userId, filter = null, message = null) {
@@ -503,6 +504,17 @@ export async function handleMessage(message, env, origin) {
         }
         const query = text.replace(/^\/(ask|ai|copilot)(@\w+)?\s*/i, "").trim();
         await handleAiCopilotQuery(env, chatId, userId, query, message.from, null, message.isFromVoice || false);
+        return;
+    }
+
+    // Learning mode (/learn, "learning mode", "teach me <topic>")
+    const learnTopic = /^\/learn(\s|$)/.test(text) ? text.slice(6) : text.startsWith("/") ? null : parseLearnRequest(text);
+    if (learnTopic !== null) {
+        if (!checkFeature("AI Assistant", "ai_dialog")) {
+            await sendFeatureRestricted(env, chatId, "Learning Mode", message.from);
+            return;
+        }
+        await handleLearnCommand(env, chatId, userId, learnTopic);
         return;
     }
 

@@ -1873,8 +1873,8 @@ describe("Bot Improvements & Stability", () => {
             };
 
             const res = await syncBotCommands(mockEnv);
-            expect(res.guestCommandsCount).toBe(3);
-            expect(res.bossCommandsCount).toBe(3);
+            expect(res.guestCommandsCount).toBe(4);
+            expect(res.bossCommandsCount).toBe(4);
 
             expect(fetchSpy).toHaveBeenCalledTimes(3);
 
@@ -1883,7 +1883,7 @@ describe("Bot Improvements & Stability", () => {
             expect(call1Body.scope).toEqual({ type: "default" });
             const defaultCommands = call1Body.commands.map(c => c.command);
             expect(defaultCommands).not.toContain("users");
-            expect(defaultCommands).toEqual(["start", "think", "reset"]);
+            expect(defaultCommands).toEqual(["start", "learn", "think", "reset"]);
 
             // Call 2: all_private_chats scope
             const call2Body = JSON.parse(fetchSpy.mock.calls[1][1].body);
@@ -2111,10 +2111,10 @@ describe("Bot Improvements & Stability", () => {
         });
 
         it("getUserCommandList and syncUserBotCommands should dynamically scope command popups per user", async () => {
-            // Chat-first: only start/think/reset are shown; other commands stay usable but hidden
+            // Chat-first: only start/learn/think/reset are shown; other commands stay usable but hidden
             expect(getUserCommandList("finance", false).map(c => c.command)).toEqual(["start"]);
-            expect(getUserCommandList("finance,ai_dialog", false).map(c => c.command)).toEqual(["start", "think", "reset"]);
-            expect(getUserCommandList("all", true).map(c => c.command)).toEqual(["start", "think", "reset"]);
+            expect(getUserCommandList("finance,ai_dialog", false).map(c => c.command)).toEqual(["start", "learn", "think", "reset"]);
+            expect(getUserCommandList("all", true).map(c => c.command)).toEqual(["start", "learn", "think", "reset"]);
 
             // 4. Test API delivery with syncUserBotCommands
             const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>

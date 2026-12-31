@@ -199,6 +199,7 @@ export function getUserCommandList(permissions, isBoss = false) {
     const commands = [{ command: "start", description: "👋 Start / what Friday can do" }];
     if (isBoss || hasUserPermission("ai_dialog", permissions, isBoss)) {
         commands.push(
+            { command: "learn", description: "📚 Learn fullstack, IT or DevOps" },
             { command: "think", description: "🧠 Think deeply about a question" },
             { command: "reset", description: "🔄 Start a fresh conversation" }
         );

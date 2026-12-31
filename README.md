@@ -86,6 +86,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | `/hub` | `/start`, `/menu` | Open interactive visual Command Center |
 | `/search <query>` | `/web` | Live web search grounding |
+| `/learn [topic]` | `learning mode`, `teach me <topic>` | Short lessons with quizzes: fullstack, IT engineer, DevOps |
 | `/think <query>` | — | Trigger Deep Thought reasoning engine |
 | `/voice on\|off` | — | Toggle audio voice playback |
 | `/settings` | — | Display currency toggle & preferences |

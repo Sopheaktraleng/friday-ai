@@ -368,6 +368,7 @@ export async function sendHelpMessage(env, chatId, messageId = null, userId = nu
     if (hasAiDialog) {
         const aiList = [
             `• \`/search <query>\` — Live Google Search grounding`,
+            `• \`/learn\` — Short lessons & quizzes (fullstack, IT, DevOps)`,
             `• \`/think <query>\` — Deep reasoning engine`,
             `• \`/voice on|off\` — Toggle spoken voice replies`,
             `• \`/reset\` — Clear chat context`
